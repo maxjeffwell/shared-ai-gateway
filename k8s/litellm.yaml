@@ -35,14 +35,15 @@ data:
       # 2026-12-01: one entry per model-server copy (debian-marmoset, neonmarmoset) instead of the
       # shared ovms-llm Service, so the router can pick the copy with fewer requests in flight
       # (routing_strategy below) and retry on the other one. A copy that fails once is skipped
-      # for 30 s; these limits are set per entry so the hosted models keep their defaults.
+      # for 30 s (allowed_fails 0: with 1, the single retry could pick the same failed copy again
+      # and 1 request in 16 failed in a test); set per entry so the hosted models keep their defaults.
       - model_name: local-llama
         litellm_params:
           model: openai/qwen2.5-1.5b-instruct
           api_base: http://qwen-llm-predictor.ovms.svc.cluster.local/v3
           api_key: "unused"
         model_info:
-          allowed_fails: 1
+          allowed_fails: 0
           cooldown_time: 30
       - model_name: local-llama
         litellm_params:
@@ -50,7 +51,7 @@ data:
           api_base: http://qwen-llm-2-predictor.ovms.svc.cluster.local/v3
           api_key: "unused"
         model_info:
-          allowed_fails: 1
+          allowed_fails: 0
           cooldown_time: 30
       # TEMPORARY 2026-12-01: self-test group, one working copy and one dead port, to prove
       # retry and cooldown. Removed once verified.
@@ -60,7 +61,7 @@ data:
           api_base: http://qwen-llm-predictor.ovms.svc.cluster.local/v3
           api_key: "unused"
         model_info:
-          allowed_fails: 1
+          allowed_fails: 0
           cooldown_time: 30
       - model_name: routing-selftest
         litellm_params:
@@ -68,7 +69,7 @@ data:
           api_base: http://qwen-llm-predictor.ovms.svc.cluster.local:9/v3
           api_key: "unused"
         model_info:
-          allowed_fails: 1
+          allowed_fails: 0
           cooldown_time: 30
 
     litellm_settings:
