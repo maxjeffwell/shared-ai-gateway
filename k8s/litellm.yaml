@@ -33,8 +33,10 @@ data:
       # Local model: OVMS qwen2.5-1.5b-instruct on the Intel iGPU (OpenAI API at /v3).
       # 2026-10-02: ollama removed; ollama-llama3.2-3b alias dropped (no callers).
       # 2026-12-01: one entry per model-server copy (debian-marmoset, neonmarmoset) instead of the
-      # shared ovms-llm Service, so the router spreads requests over the copies itself (see
-      # routing_strategy below) and can retry on the other one. A copy that fails once is skipped
+      # shared ovms-llm Service, so the router can pick the copy with fewer requests in flight (see
+      # routing_strategy below) and retry on the other one. timeout 25: without it a hung copy is
+      # never counted as failed (LiteLLM's default is 6000 s) while the gateway gives up at 30 s.
+      # A copy that fails once is skipped
       # for 30 s (allowed_fails 0: with 1, the single retry could pick the same failed copy again
       # and 1 request in 16 failed in a test); set per entry so the hosted models keep their defaults.
       - model_name: local-llama
@@ -42,6 +44,7 @@ data:
           model: openai/qwen2.5-1.5b-instruct
           api_base: http://qwen-llm-predictor.ovms.svc.cluster.local/v3
           api_key: "unused"
+          timeout: 25
         model_info:
           allowed_fails: 0
           cooldown_time: 30
@@ -50,6 +53,7 @@ data:
           model: openai/qwen2.5-1.5b-instruct
           api_base: http://qwen-llm-2-predictor.ovms.svc.cluster.local/v3
           api_key: "unused"
+          timeout: 25
         model_info:
           allowed_fails: 0
           cooldown_time: 30
@@ -73,13 +77,13 @@ data:
       redis_host: os.environ/REDIS_HOST
       redis_port: os.environ/REDIS_PORT
       redis_password: os.environ/REDIS_PASSWORD
-      # 2026-12-01: retry once (on another entry when the model has more than one).
-      # routing_strategy is the default random pick ON PURPOSE. least-busy was tried the same day
-      # on litellm 1.101.0 and does not route by requests in flight: overlapping pairs landed on
-      # different copies 3 times in 8 (random: 4 in 8), and after one restart the live proxy sent
-      # every request to the first entry. Re-test before switching it back.
-      routing_strategy: simple-shuffle
-      num_retries: 1
+      # 2026-12-01: least-busy = send each request to the entry with the fewest requests in flight.
+      # It needs litellm >= 1.111.1: measured that day against both model-server copies, overlapping
+      # pairs landed on different copies 19 times in 20 on 1.111.1 and 0 in 20 on 1.101.0 (random: 10).
+      # Models with a single entry (the hosted ones) are unaffected.
+      routing_strategy: least-busy
+      # 2 is LiteLLM's own default, written out so it is not lowered by accident again.
+      num_retries: 2
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -161,8 +165,11 @@ spec:
               memory: 512Mi
       containers:
         - name: litellm
-          # Pinned: newer main-latest builds refuse to start without LITELLM_MASTER_KEY (UnsafeMasterKeyError)
-          image: ghcr.io/berriai/litellm@sha256:32c04b00bc1a720e6d5eeb56a7e72f4e1e7d1e538e779c59b990cbddfd5e27da
+          # Pinned by digest. 2026-12-01: 1.101.0 -> v1.111.1, because least-busy routing only works
+          # from a newer release (see router_settings). Previous digest, for a rollback:
+          # sha256:32c04b00bc1a720e6d5eeb56a7e72f4e1e7d1e538e779c59b990cbddfd5e27da (1.101.0).
+          # The database was dumped first: m920s:/var/backups/litellm-pre-1.111.1-20261201T1924Z.dump
+          image: ghcr.io/berriai/litellm:v1.111.1@sha256:83ead050a8e93842f3468a6cad3c43a0abb267915cdc84a0db8354cfd42dfd7c
           args:
             - "--config"
             - "/app/config.yaml"
