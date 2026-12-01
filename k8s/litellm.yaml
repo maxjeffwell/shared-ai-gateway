@@ -33,8 +33,8 @@ data:
       # Local model: OVMS qwen2.5-1.5b-instruct on the Intel iGPU (OpenAI API at /v3).
       # 2026-10-02: ollama removed; ollama-llama3.2-3b alias dropped (no callers).
       # 2026-12-01: one entry per model-server copy (debian-marmoset, neonmarmoset) instead of the
-      # shared ovms-llm Service, so the router can pick the copy with fewer requests in flight
-      # (routing_strategy below) and retry on the other one. A copy that fails once is skipped
+      # shared ovms-llm Service, so the router spreads requests over the copies itself (see
+      # routing_strategy below) and can retry on the other one. A copy that fails once is skipped
       # for 30 s (allowed_fails 0: with 1, the single retry could pick the same failed copy again
       # and 1 request in 16 failed in a test); set per entry so the hosted models keep their defaults.
       - model_name: local-llama
@@ -73,9 +73,12 @@ data:
       redis_host: os.environ/REDIS_HOST
       redis_port: os.environ/REDIS_PORT
       redis_password: os.environ/REDIS_PASSWORD
-      # 2026-12-01: send each request to the entry with the fewest requests in flight, and
-      # retry once (on another entry when the model has more than one).
-      routing_strategy: least-busy
+      # 2026-12-01: retry once (on another entry when the model has more than one).
+      # routing_strategy is the default random pick ON PURPOSE. least-busy was tried the same day
+      # on litellm 1.101.0 and does not route by requests in flight: overlapping pairs landed on
+      # different copies 3 times in 8 (random: 4 in 8), and after one restart the live proxy sent
+      # every request to the first entry. Re-test before switching it back.
+      routing_strategy: simple-shuffle
       num_retries: 1
 ---
 apiVersion: apps/v1
