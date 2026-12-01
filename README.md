@@ -99,7 +99,8 @@ BACKEND_PREFERENCE=auto  # auto | huggingface | runpod | anthropic
 # OVMS LLM (Tier 0)
 OVMS_LLM_URL=http://ovms-llm.ovms:8000/v3
 # Route for Tier 0: "litellm" = LiteLLM model local-llama (least-busy across the two
-# model-server copies, retry on the other; OVMS_LLM_URL is then the fallback), "direct" = OVMS_LLM_URL only
+# model-server copies, needs litellm >= 1.111.1; retry on the other; OVMS_LLM_URL is then
+# the fallback, within one 30 s budget), "direct" = OVMS_LLM_URL only
 LOCAL_LLM_ROUTER=litellm
 OVMS_LLM_MODEL=qwen2.5-1.5b-instruct
 

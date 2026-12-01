@@ -59,7 +59,7 @@ spec:
               memory: 32Mi
       containers:
         - name: ai-gateway
-          image: maxjeffwell/shared-ai-gateway:c083955f8b2f728d2ba1fb1c57e5cf8700902d87   # pinned: mirror.gcr.io (neon/dm) serves stale :latest
+          image: maxjeffwell/shared-ai-gateway:f2197ecf79ff156b653214c1187161d560f02544   # pinned: mirror.gcr.io (neon/dm) serves stale :latest
           ports:
             - containerPort: 8002
               name: http
@@ -133,8 +133,9 @@ spec:
             - name: OVMS_LLM_MODEL
               value: "qwen2.5-1.5b-instruct"
             # 2026-12-01: local model calls go through LiteLLM (model local-llama), which picks the
-            # model-server copy with fewer requests in flight and retries on the other; the
-            # ovms-llm Service above stays as the fallback. Set to "direct" to switch this off.
+            # model-server copy with fewer requests in flight (least-busy, needs litellm >= 1.111.1)
+            # and retries on the other; the ovms-llm Service above stays as the fallback.
+            # Set to "direct" to switch this off.
             - name: LOCAL_LLM_ROUTER
               value: "litellm"
             - name: RUNPOD_API_KEY
