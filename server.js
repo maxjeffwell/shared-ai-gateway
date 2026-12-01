@@ -21,6 +21,7 @@ import {
   buildLiteLLMMetadata,
   isLunaryConfigured
 } from './lunary.js';
+import { createLocalLlm } from './localLlm.js';
 
 dotenv.config();
 
@@ -224,6 +225,11 @@ const ANTHROPIC_MODEL = process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-20250514
 const LITELLM_URL = process.env.LITELLM_URL || 'https://litellm.el-jefe.me';
 // LiteLLM virtual key for this gateway (LiteLLM enforces keys since 2026-10-23; spend is tracked per key)
 const LITELLM_API_KEY = process.env.LITELLM_API_KEY || 'not-needed';
+// 2026-12-01: route for the local model (Tier 0). 'litellm' = through LiteLLM, which balances
+// across the model-server copies by requests in flight; 'direct' = the ovms-llm Service.
+// See localLlm.js for when the litellm route falls back to direct.
+const LOCAL_LLM_ROUTER = (process.env.LOCAL_LLM_ROUTER || 'direct').toLowerCase();
+const LITELLM_LOCAL_MODEL = process.env.LITELLM_LOCAL_MODEL || 'local-llama';
 
 // Initialize Anthropic client (native SDK - fallback when Lens Loop unavailable)
 let anthropicClient = null;
@@ -436,6 +442,15 @@ async function checkBackendHealth(backend) {
   }
 }
 
+const callLocalLlm = createLocalLlm({
+  router: LOCAL_LLM_ROUTER,
+  litellmUrl: LITELLM_URL,
+  litellmApiKey: LITELLM_API_KEY,
+  litellmModel: LITELLM_LOCAL_MODEL,
+  ovmsUrl: OVMS_LLM_URL,
+  ovmsModel: OVMS_LLM_MODEL,
+});
+
 /**
  * Call the OVMS LLM (OpenVINO, Intel iGPU) - OpenAI-compatible chat completions
  */
@@ -443,32 +458,8 @@ async function callOvmsLlm(messages, options = {}) {
   if (!isOvmsLlmConfigured()) {
     throw new Error('OVMS LLM not configured');
   }
-  const { maxTokens = 512, temperature = 0.7 } = options;
-
-  console.log(`[OVMS] Calling ${OVMS_LLM_MODEL} (Intel iGPU)`);
-
-  const response = await fetch(`${OVMS_LLM_URL}/chat/completions`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: OVMS_LLM_MODEL, messages, max_tokens: maxTokens, temperature }),
-    signal: AbortSignal.timeout(30000)
-  });
-
-  if (!response.ok) {
-    const error = await response.text();
-    throw new Error(`OVMS error ${response.status}: ${error.slice(0, 200)}`);
-  }
-
-  const data = await response.json();
-  const content = data.choices?.[0]?.message?.content || '';
-  console.log(`[OVMS] ✓ Response received (${content.length} chars)`);
-
-  return {
-    response: content.trim(),
-    model: OVMS_LLM_MODEL,
-    backend: 'ovms-llm',
-    usage: data.usage || { prompt_tokens: 0, completion_tokens: 0 }
-  };
+  const { maxTokens = 512, temperature = 0.7, lunaryMetadata } = options;
+  return callLocalLlm(messages, { maxTokens, temperature, metadata: lunaryMetadata });
 }
 
 /**
@@ -2058,7 +2049,7 @@ async function chatInference(messages, options = {}) {
     if (ovmsHealthy) {
       try {
         console.log('[chat-auto] Trying OVMS LLM (Tier 0)...');
-        return await instrumentedCall('ovms-llm', () => callOvmsLlm(messages, { maxTokens, temperature }), 'chat');
+        return await instrumentedCall('ovms-llm', () => callOvmsLlm(messages, { maxTokens, temperature, lunaryMetadata }), 'chat');
       } catch (error) {
         console.warn(`[chat-auto] OVMS LLM failed: ${error.message}`);
         fallbackCounter.inc({ from_tier: 'ovms-llm', to_tier: 'huggingface', reason: 'error' });
