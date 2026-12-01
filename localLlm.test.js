@@ -10,7 +10,7 @@ const ok = (content = 'hello') => ({
   json: async () => ({ choices: [{ message: { content } }], usage: { prompt_tokens: 3, completion_tokens: 2 } }),
   text: async () => '',
 });
-const httpError = (status) => ({ ok: false, status, json: async () => ({}), text: async () => `error body ${status}` });
+const httpError = (status, body = `error body ${status}`) => ({ ok: false, status, json: async () => ({}), text: async () => body });
 
 // Builds the caller with a fetch stand-in that answers from `replies` in order
 // (a function reply is called, so it can throw) and records every request.
@@ -133,4 +133,57 @@ test('trace metadata goes to litellm only', async () => {
   const noMetadata = setup([ok()]);
   await noMetadata.callLocalLlm(MESSAGES);
   assert.equal('metadata' in noMetadata.calls[0].body, false);
+});
+
+test('litellm not knowing the model falls back', async () => {
+  const body = '{"error":{"message":"/chat/completions: Invalid model name passed in model=local-llama. Call `/v1/models`"}}';
+  const { calls, callLocalLlm } = setup([httpError(400, body), ok('from direct')]);
+  const result = await callLocalLlm(MESSAGES);
+  assert.equal(calls.length, 2);
+  assert.equal(result.via, 'direct');
+});
+
+// A clock the test moves by hand, and a record of the time limit given to each attempt.
+function timed(replies, elapsedBeforeFirstReply) {
+  let clock = 1000;
+  const limits = [];
+  const first = replies[0];
+  const stepped = [() => { clock += elapsedBeforeFirstReply; return first; }, ...replies.slice(1)];
+  const built = setup(stepped, {
+    now: () => clock,
+    signalFor: (ms) => { limits.push(ms); return AbortSignal.timeout(60000); },
+  });
+  return { ...built, limits };
+}
+
+test('fallback gets only the time left of the 30 s budget', async () => {
+  const { calls, limits, callLocalLlm } = timed([httpError(503), ok()], 12000);
+  const result = await callLocalLlm(MESSAGES);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(limits, [30000, 18000]);
+  assert.equal(result.via, 'direct');
+});
+
+test('no fallback when under 5 s of the budget is left', async () => {
+  const { calls, limits, callLocalLlm } = timed([httpError(503), ok()], 26000);
+  await assert.rejects(callLocalLlm(MESSAGES), /litellm: error 503/);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(limits, [30000]);
+});
+
+test('each fallback is reported with its reason', async () => {
+  const cases = [
+    [httpError(503), 'http_503'],
+    [httpError(401), 'http_401'],
+    [() => { throw new TypeError('fetch failed'); }, 'network'],
+  ];
+  for (const [reply, reason] of cases) {
+    const reported = [];
+    const { callLocalLlm } = setup([reply, ok()], { onFallback: (r) => reported.push(r) });
+    await callLocalLlm(MESSAGES);
+    assert.deepEqual(reported, [reason]);
+  }
+  const quiet = [];
+  await setup([ok()], { onFallback: (r) => quiet.push(r) }).callLocalLlm(MESSAGES);
+  assert.deepEqual(quiet, []);
 });

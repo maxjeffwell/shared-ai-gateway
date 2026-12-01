@@ -225,10 +225,10 @@ const ANTHROPIC_MODEL = process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-20250514
 const LITELLM_URL = process.env.LITELLM_URL || 'https://litellm.el-jefe.me';
 // LiteLLM virtual key for this gateway (LiteLLM enforces keys since 2026-10-23; spend is tracked per key)
 const LITELLM_API_KEY = process.env.LITELLM_API_KEY || 'not-needed';
-// 2026-12-01: route for the local model (Tier 0). 'litellm' = through LiteLLM, which balances
-// across the model-server copies by requests in flight; 'direct' = the ovms-llm Service.
+// 2026-12-01: route for the local model (Tier 0). 'litellm' = through LiteLLM, which spreads
+// requests over the model-server copies and retries on another copy; 'direct' = the ovms-llm Service.
 // See localLlm.js for when the litellm route falls back to direct.
-const LOCAL_LLM_ROUTER = (process.env.LOCAL_LLM_ROUTER || 'direct').toLowerCase();
+const LOCAL_LLM_ROUTER = (process.env.LOCAL_LLM_ROUTER || 'direct').trim().toLowerCase();
 const LITELLM_LOCAL_MODEL = process.env.LITELLM_LOCAL_MODEL || 'local-llama';
 
 // Initialize Anthropic client (native SDK - fallback when Lens Loop unavailable)
@@ -449,6 +449,9 @@ const callLocalLlm = createLocalLlm({
   litellmModel: LITELLM_LOCAL_MODEL,
   ovmsUrl: OVMS_LLM_URL,
   ovmsModel: OVMS_LLM_MODEL,
+  // Without this a rejected key or a broken LiteLLM config would only show in the logs:
+  // every call would still succeed, through the direct route.
+  onFallback: (reason) => fallbackCounter.inc({ from_tier: 'ovms-llm-litellm', to_tier: 'ovms-llm-direct', reason }),
 });
 
 /**
