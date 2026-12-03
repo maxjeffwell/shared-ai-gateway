@@ -216,6 +216,12 @@ spec:
                 secretKeyRef:
                   name: redis-secrets
                   key: redis-password
+            # 2026-12-03: serving replicas never run schema migrations. The database URL points at
+            # PgBouncer (192.168.50.60:6432, transaction pooling), and Prisma's migration takes a
+            # session-level advisory lock that transaction pooling would leave held. Migrations run
+            # in the Job litellm-migrate below, before every rollout, on the direct port.
+            - name: DISABLE_SCHEMA_UPDATE
+              value: "true"
           envFrom:
             - secretRef:
                 name: litellm-secrets
@@ -318,3 +324,99 @@ spec:
   selector:
     matchLabels:
       app: litellm
+---
+# Schema migrations for LiteLLM, as a one-off task before each rollout (LiteLLM docs: "Dedicated
+# migration without starting the server"). An ArgoCD Sync hook in wave -1: it runs on every sync
+# and must succeed before the Deployment (wave 0) is touched.
+#   1. dry run: this version's pending migrations inside one transaction that is rolled back
+#      (--check_migrations_against_existing_data, exit code 2 if a migration would fail);
+#   2. the real thing: DISABLE_SCHEMA_UPDATE=false litellm --skip_server_startup.
+# It uses the DIRECT port 5000, never PgBouncer: the same DATABASE_URL as the serving pods with
+# the port swapped back, so there is no second secret to keep in step.
+# The image MUST be the same as in the Deployment above: change both together.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: litellm-migrate
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+  labels:
+    app: litellm-migrate
+    component: ai-proxy
+    tier: ai
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        # Not "app: litellm": that label would make this pod an endpoint of the litellm Service.
+        app: litellm-migrate
+        component: ai-proxy
+        tier: ai
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: ghcr.io/berriai/litellm:v1.111.1@sha256:83ead050a8e93842f3468a6cad3c43a0abb267915cdc84a0db8354cfd42dfd7c
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              DATABASE_URL=$(printf '%s' "$DATABASE_URL" | sed 's#:6432/#:5000/#')
+              export DATABASE_URL
+              case "$DATABASE_URL" in *":5000/"*) ;; *) echo "litellm-migrate: DATABASE_URL is not on the direct port 5000; refusing" >&2; exit 1 ;; esac
+              echo "litellm-migrate: dry run of pending migrations (rolled back)"
+              litellm --check_migrations_against_existing_data
+              echo "litellm-migrate: applying migrations"
+              DISABLE_SCHEMA_UPDATE=false litellm --skip_server_startup
+              echo "litellm-migrate: done"
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: litellm-secrets
+                  key: DATABASE_URL
+          resources:
+            # Same as the serving pods: with a 1Gi limit the Prisma CLI was OOM-killed (2026-12-03).
+            requests:
+              cpu: 100m
+              memory: 1Gi
+            limits:
+              memory: 2Gi
+          volumeMounts:
+            - name: pg-ha-ca
+              mountPath: /etc/pg-ha
+              readOnly: true
+      volumes:
+        - name: pg-ha-ca
+          secret:
+            secretName: pg-ha-ca
+---
+# The migration Job may reach the database on the direct port only (default-deny-all otherwise).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-litellm-migrate-to-pg-ha
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+  labels:
+    app: litellm-migrate
+    component: ai-proxy
+    tier: ai
+spec:
+  podSelector:
+    matchLabels:
+      app: litellm-migrate
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 192.168.50.60/32
+      ports:
+        - protocol: TCP
+          port: 5000
