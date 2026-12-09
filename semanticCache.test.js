@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSemanticCache, scopeTag } from './semanticCache.js';
+import { createSemanticCache, scopeTag, principalFor } from './semanticCache.js';
 
 const VEC = [0.1, 0.2, 0.3];
 const ANSWER = { response: 'kubectl rollout restart deployment/<name>', model: 'm', backend: 'b' };
@@ -31,10 +31,10 @@ function setup({ rows = [], scores = [], embedFails = false, selectFails = false
   return { cache, queries, events, rerankCalls };
 }
 const row = (query_text, similarity, id = 1) => ({ id, query_text, similarity, result_data: ANSWER });
-const scope = scopeTag({ endpoint: 'chat', app: 'code-talk', system: 'S', settings: { maxTokens: 512 } });
+const scope = scopeTag({ endpoint: 'chat', app: 'code-talk', principal: 'internal', system: 'S', settings: { maxTokens: 512 } });
 
 test('scope differs when the system prompt or settings differ', () => {
-  const base = { endpoint: 'chat', app: 'a', system: 'S', settings: { maxTokens: 512 } };
+  const base = { endpoint: 'chat', app: 'a', principal: 'internal', system: 'S', settings: { maxTokens: 512 } };
   assert.notEqual(scopeTag(base), scopeTag({ ...base, system: 'S2' }));
   assert.notEqual(scopeTag(base), scopeTag({ ...base, settings: { maxTokens: 256 } }));
   assert.equal(scopeTag(base), scopeTag({ ...base }));
@@ -123,4 +123,20 @@ test('store ignores missing vectors and empty answers', async () => {
   await cache.store({ question: 'q', vector: null, scope, endpoint: 'chat', app: 'a', answer: ANSWER });
   await cache.store({ question: 'q', vector: VEC, scope, endpoint: 'chat', app: 'a', answer: { response: '  ' } });
   assert.equal(queries.length, 0);
+});
+
+test('scope separates principals and refuses to build without one', () => {
+  const base = { endpoint: 'chat', app: 'a', system: 'S', settings: {} };
+  assert.notEqual(scopeTag({ ...base, principal: 'internal' }), scopeTag({ ...base, principal: 'client:firebook' }));
+  assert.notEqual(scopeTag({ ...base, principal: 'internal/user:1' }), scopeTag({ ...base, principal: 'internal/user:2' }));
+  assert.throws(() => scopeTag(base), /principal is required/);
+});
+
+test('principalFor: opt-in apps only, never unauthenticated public callers, per user when known', () => {
+  const allowedApps = new Set(['code-talk']);
+  assert.equal(principalFor({ app: 'educationelly', allowedApps, onPublicPort: false }), null);
+  assert.equal(principalFor({ app: 'code-talk', allowedApps, onPublicPort: true }), null);
+  assert.equal(principalFor({ app: 'code-talk', allowedApps, onPublicPort: true, client: 'firebook' }), 'client:firebook');
+  assert.equal(principalFor({ app: 'code-talk', allowedApps, onPublicPort: false }), 'internal');
+  assert.equal(principalFor({ app: 'code-talk', allowedApps, onPublicPort: false, userId: 'u7' }), 'internal/user:u7');
 });

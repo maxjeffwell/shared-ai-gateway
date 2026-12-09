@@ -24,7 +24,7 @@ import {
 import { createLocalLlm } from './localLlm.js';
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
-import { createSemanticCache, scopeTag, RERANK_SAME_QUESTION_INSTRUCTION } from './semanticCache.js';
+import { createSemanticCache, scopeTag, principalFor, RERANK_SAME_QUESTION_INSTRUCTION } from './semanticCache.js';
 
 dotenv.config();
 
@@ -283,6 +283,18 @@ const semanticCacheScore = new promClient.Histogram({
   labelNames: ['stage'],
   buckets: [0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95, 0.98, 1]
 });
+// Opt-in per app (context.app / body.app): only apps whose answers are not personal.
+const SEMANTIC_CACHE_APPS = new Set((process.env.SEMANTIC_CACHE_APPS || '').split(',').map(a => a.trim()).filter(Boolean));
+/**
+ * Who may share cached answers. Public-port requests: the authenticated client key only
+ * (unauthenticated ones are never cached). In-cluster requests: 'internal'. A userId, when the
+ * app sends one, narrows it to that user. Entries are never read across principals, so one
+ * caller can neither see nor poison another's answers.
+ */
+function semanticPrincipal(req, app, userId) {
+  return principalFor({ app, allowedApps: SEMANTIC_CACHE_APPS, onPublicPort: req.socket.localPort === PUBLIC_PORT,
+    client: req.gatewayClient, userId });
+}
 let semanticCache = null;
 if (SEMANTIC_CACHE_ENABLED) {
   const caFile = process.env.PGSSLROOTCERT;
@@ -1119,6 +1131,7 @@ app.use((req, res, next) => {
   const client = matchClientKey(presented);
   if (client) {
     authDecisions.inc({ outcome: 'accepted', client });
+    req.gatewayClient = client;
     return next();
   }
 
@@ -1442,8 +1455,10 @@ app.post('/api/ai/generate', async (req, res) => {
 
     // Semantic cache: skipped when the caller forces a backend or sends cache:false.
     let semantic = null;
-    if (semanticCache && !backend && req.body.cache !== false) {
-      const scope = scopeTag({ endpoint: 'generate', app, system, settings: { maxTokens, temperature } });
+    const generatePrincipal = semanticCache && !backend && req.body.cache !== false
+      ? semanticPrincipal(req, app, null) : null;
+    if (generatePrincipal) {
+      const scope = scopeTag({ endpoint: 'generate', app, principal: generatePrincipal, system, settings: { maxTokens, temperature } });
       const { hit, vector } = await semanticCache.lookup({ question: prompt, scope, endpoint: 'generate' });
       if (hit) {
         console.log(`[${app}] ✓ Semantic cache hit (similarity ${hit.similarity.toFixed(3)}, reranker ${hit.rerankScore.toFixed(3)})`);
@@ -2272,10 +2287,12 @@ and encourage effective learning habits. Be concise and supportive.`;
     // Semantic cache: single-turn chats only (a reply in a longer chat depends on its history).
     let semantic = null;
     const turns = messages.filter(m => m.role !== 'system');
-    if (semanticCache && !backend && req.body.cache !== false && turns.length === 1 && turns[0].role === 'user'
-        && typeof turns[0].content === 'string') {
+    const chatPrincipal = semanticCache && !backend && req.body.cache !== false && turns.length === 1
+      && turns[0].role === 'user' && typeof turns[0].content === 'string'
+      ? semanticPrincipal(req, app, userId) : null;
+    if (chatPrincipal) {
       const system = fullMessages.filter(m => m.role === 'system').map(m => m.content).join('\n');
-      const scope = scopeTag({ endpoint: 'chat', app, system, settings: { maxTokens, temperature } });
+      const scope = scopeTag({ endpoint: 'chat', app, principal: chatPrincipal, system, settings: { maxTokens, temperature } });
       const question = turns[0].content;
       const { hit, vector } = await semanticCache.lookup({ question, scope, endpoint: 'chat' });
       if (hit) {

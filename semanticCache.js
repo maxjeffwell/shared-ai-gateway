@@ -10,8 +10,10 @@
 //      0.26-0.89, those near-misses 0.05-0.47).
 // An identical question text skips stage 2.
 //
-// Scope: a hit must share endpoint, app, system prompt and generation settings, so a
-// personalised or live-data system prompt never reuses another prompt's answer.
+// Scope: a hit must share endpoint, app, PRINCIPAL (authenticated client, or 'internal', plus the
+// userId when sent), system prompt and generation settings. Entries are never read across
+// principals, so a caller can neither see nor poison another caller's answers, and a personalised
+// or live-data system prompt never reuses another prompt's answer.
 // Fail-open: every error or timeout becomes a miss; the caller then asks the LLM as before.
 // Rows are written with our own parameterised INSERT (query_hash = md5(scope + question)),
 // not semantic_cache.cache_query(), whose hash ignores the scope.
@@ -22,9 +24,21 @@ export const RERANK_SAME_QUESTION_INSTRUCTION =
   '(a paraphrase). Answer no if any detail that changes the answer differs, such as an action, ' +
   'a number, a person, a version or an audience.';
 
-export function scopeTag({ endpoint, app, system = '', settings = {} }) {
-  const data = JSON.stringify({ endpoint, app, system, settings });
+export function scopeTag({ endpoint, app, principal, system = '', settings = {} }) {
+  if (!principal) throw new Error('scopeTag: principal is required');
+  const data = JSON.stringify({ endpoint, app, principal, system, settings });
   return 'scope:' + createHash('sha256').update(data).digest('hex').slice(0, 32);
+}
+
+/**
+ * Who may share cached answers, or null when the request must not use the cache:
+ * the app is not opted in, or it came in on the public port without a valid client key.
+ */
+export function principalFor({ app, allowedApps, onPublicPort, client, userId }) {
+  if (!allowedApps.has(app)) return null;
+  if (onPublicPort && !client) return null;
+  const base = onPublicPort ? `client:${client}` : 'internal';
+  return userId ? `${base}/user:${userId}` : base;
 }
 
 const vectorLiteral = (v) => '[' + v.map(Number).join(',') + ']';

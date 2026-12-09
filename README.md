@@ -88,13 +88,16 @@ A cached answer is reused only when both stages agree:
 
 Embeddings alone cannot decide: questions that differ in one answer-changing word
 ("restart" vs "delete" a deployment, 5 vs 50 miles) scored 0.92-0.97 with e5-large, as high as
-real paraphrases. Scope = endpoint + app + system prompt + maxTokens/temperature, so
-personalised or live-data prompts never share answers. Skipped when a backend is forced or the
+real paraphrases. Scope = endpoint + app + principal + system prompt + maxTokens/temperature.
+The principal is the authenticated client key on the public port (unauthenticated public
+requests are never cached) or `internal` in-cluster, narrowed to the user when the app sends a
+`userId`: a caller can neither read nor poison another caller's entries. Only apps listed in
+`SEMANTIC_CACHE_APPS` use the cache. Skipped when a backend is forced or the
 body has `"cache": false`. Fail-open: any database, embedding or reranker error is a miss.
 Hits return `"backend": "semantic-cache", "cached": "semantic"`. Entries live
 `SEMANTIC_CACHE_TTL` seconds (86400); expired rows are evicted hourly.
 
-Env: `SEMANTIC_CACHE_ENABLED=true`, `PGHOST` (by name: pg-ha.home.arpa), `PGPORT`,
+Env: `SEMANTIC_CACHE_ENABLED=true`, `SEMANTIC_CACHE_APPS` (comma list), `PGHOST` (by name: pg-ha.home.arpa), `PGPORT`,
 `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `PGSSLROOTCERT`.
 Metrics: `gateway_semantic_cache_total{endpoint,result,reason}`,
 `gateway_semantic_cache_hit_score{stage}`.
