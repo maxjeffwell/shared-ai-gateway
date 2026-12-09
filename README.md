@@ -75,6 +75,30 @@ Redis caching with SHA256 keys from prompt + options:
 - **Skips cache for:** temperature > 0.5, empty/short responses (< 5 chars)
 - **Graceful degradation:** gateway continues if Redis is unavailable
 
+### Semantic answer cache (2026-12-09)
+
+`/api/ai/generate` and single-turn `/api/ai/chat` can answer from a semantic cache
+(`semanticCache.js`) stored in pg_semantic_cache's table on pg-ha (db/role `semantic_cache`).
+A cached answer is reused only when both stages agree:
+
+1. e5-large embedding: closest cached question in the same scope has cosine similarity
+   >= `SEMANTIC_CACHE_EMBED_MIN` (0.87);
+2. Qwen3 reranker, asked whether it is a paraphrase needing the same answer, scores it
+   >= `SEMANTIC_CACHE_RERANK_MIN` (0.6). An identical question text skips this stage.
+
+Embeddings alone cannot decide: questions that differ in one answer-changing word
+("restart" vs "delete" a deployment, 5 vs 50 miles) scored 0.92-0.97 with e5-large, as high as
+real paraphrases. Scope = endpoint + app + system prompt + maxTokens/temperature, so
+personalised or live-data prompts never share answers. Skipped when a backend is forced or the
+body has `"cache": false`. Fail-open: any database, embedding or reranker error is a miss.
+Hits return `"backend": "semantic-cache", "cached": "semantic"`. Entries live
+`SEMANTIC_CACHE_TTL` seconds (86400); expired rows are evicted hourly.
+
+Env: `SEMANTIC_CACHE_ENABLED=true`, `PGHOST` (by name: pg-ha.home.arpa), `PGPORT`,
+`PGDATABASE`, `PGUSER`, `PGPASSWORD`, `PGSSLROOTCERT`.
+Metrics: `gateway_semantic_cache_total{endpoint,result,reason}`,
+`gateway_semantic_cache_hit_score{stage}`.
+
 ## Prometheus Metrics
 
 | Metric | Type | Labels |

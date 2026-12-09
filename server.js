@@ -22,6 +22,9 @@ import {
   isLunaryConfigured
 } from './lunary.js';
 import { createLocalLlm } from './localLlm.js';
+import { readFileSync } from 'node:fs';
+import pg from 'pg';
+import { createSemanticCache, scopeTag, RERANK_SAME_QUESTION_INSTRUCTION } from './semanticCache.js';
 
 dotenv.config();
 
@@ -261,6 +264,58 @@ if (GROQ_API_KEY) {
     baseURL: GROQ_API_URL
   });
   console.log(`[Groq] Initialized with model: ${GROQ_MODEL}`);
+}
+
+// ---------------------------------------------------------------------------
+// Semantic answer cache (2026-12-09): pg_semantic_cache table on pg-ha, see
+// semanticCache.js. Used by /api/ai/generate and single-turn /api/ai/chat only.
+// Off unless SEMANTIC_CACHE_ENABLED=true and the PG* settings are present.
+// ---------------------------------------------------------------------------
+const SEMANTIC_CACHE_ENABLED = process.env.SEMANTIC_CACHE_ENABLED === 'true' && !!process.env.PGHOST;
+const semanticCacheCounter = new promClient.Counter({
+  name: 'gateway_semantic_cache_total',
+  help: 'Semantic cache lookups and writes by endpoint and result (hit, miss, store, skip, error)',
+  labelNames: ['endpoint', 'result', 'reason']
+});
+const semanticCacheScore = new promClient.Histogram({
+  name: 'gateway_semantic_cache_hit_score',
+  help: 'Embedding similarity and reranker score of semantic cache hits',
+  labelNames: ['stage'],
+  buckets: [0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95, 0.98, 1]
+});
+let semanticCache = null;
+if (SEMANTIC_CACHE_ENABLED) {
+  const caFile = process.env.PGSSLROOTCERT;
+  const pgPool = new pg.Pool({
+    max: 3,
+    connectionTimeoutMillis: 2000,
+    idleTimeoutMillis: 60000,
+    statement_timeout: 1500,
+    // pg-ha by NAME (pg-ha.home.arpa): node-postgres checks the certificate against the host name.
+    ssl: caFile ? { ca: readFileSync(caFile, 'utf8'), servername: process.env.PGHOST } : undefined,
+  });
+  pgPool.on('error', (err) => console.warn('[SemanticCache] idle client error:', err.message));
+  semanticCache = createSemanticCache({
+    pool: pgPool,
+    embed: async (text) => (await getEmbeddings(text)).embedding,
+    rerank: (query, docs) => rerankScores(query, docs, RERANK_SAME_QUESTION_INSTRUCTION, 5000),
+    observe: ({ endpoint, result, reason = '', similarity, rerankScore }) => {
+      semanticCacheCounter.inc({ endpoint, result, reason });
+      if (result === 'hit') {
+        semanticCacheScore.observe({ stage: 'embedding' }, similarity);
+        semanticCacheScore.observe({ stage: 'reranker' }, rerankScore);
+      }
+    },
+    embedMin: Number(process.env.SEMANTIC_CACHE_EMBED_MIN || 0.87),
+    rerankMin: Number(process.env.SEMANTIC_CACHE_RERANK_MIN || 0.6),
+    ttlSeconds: Number(process.env.SEMANTIC_CACHE_TTL || 86400),
+    model: EMBEDDING_MODEL,
+  });
+  setInterval(async () => {
+    const n = await semanticCache.evictExpired();
+    if (n > 0) console.log(`[SemanticCache] evicted ${n} expired entries`);
+  }, 3600 * 1000).unref();
+  console.log(`[SemanticCache] enabled (host ${process.env.PGHOST}, db ${process.env.PGDATABASE})`);
 }
 
 // Health check cache (avoid hammering backends)
@@ -1385,6 +1440,19 @@ app.post('/api/ai/generate', async (req, res) => {
 
     console.log(`[${app}] Generating: ${prompt.substring(0, 60)}...`);
 
+    // Semantic cache: skipped when the caller forces a backend or sends cache:false.
+    let semantic = null;
+    if (semanticCache && !backend && req.body.cache !== false) {
+      const scope = scopeTag({ endpoint: 'generate', app, system, settings: { maxTokens, temperature } });
+      const { hit, vector } = await semanticCache.lookup({ question: prompt, scope, endpoint: 'generate' });
+      if (hit) {
+        console.log(`[${app}] ✓ Semantic cache hit (similarity ${hit.similarity.toFixed(3)}, reranker ${hit.rerankScore.toFixed(3)})`);
+        emitAIEvent('generate', app, { model: hit.model, backend: 'semantic-cache', fromCache: true }, startTime);
+        return res.json({ success: true, app, response: hit.response, model: hit.model, backend: 'semantic-cache', cached: 'semantic' });
+      }
+      semantic = { scope, vector };
+    }
+
     let result;
 
     // Route to Groq for specific apps (free tier)
@@ -1407,6 +1475,7 @@ app.post('/api/ai/generate', async (req, res) => {
 
     console.log(`[${app}] ✓ Generation complete via ${result.backend} (${result.response.length} chars)`);
     emitAIEvent('generate', app, result, startTime);
+    if (semantic) semanticCache.store({ question: prompt, ...semantic, endpoint: 'generate', app, answer: result });
 
     res.json({
       success: true,
@@ -2200,6 +2269,27 @@ and encourage effective learning habits. Be concise and supportive.`;
     const userId = context.userId;
     console.log(`[chat] Processing ${messages.length} messages (context: ${app})`);
 
+    // Semantic cache: single-turn chats only (a reply in a longer chat depends on its history).
+    let semantic = null;
+    const turns = messages.filter(m => m.role !== 'system');
+    if (semanticCache && !backend && req.body.cache !== false && turns.length === 1 && turns[0].role === 'user'
+        && typeof turns[0].content === 'string') {
+      const system = fullMessages.filter(m => m.role === 'system').map(m => m.content).join('\n');
+      const scope = scopeTag({ endpoint: 'chat', app, system, settings: { maxTokens, temperature } });
+      const question = turns[0].content;
+      const { hit, vector } = await semanticCache.lookup({ question, scope, endpoint: 'chat' });
+      if (hit) {
+        console.log(`[chat] ✓ Semantic cache hit (similarity ${hit.similarity.toFixed(3)}, reranker ${hit.rerankScore.toFixed(3)})`);
+        emitAIEvent('chat', app, { model: hit.model, backend: 'semantic-cache', fromCache: true }, startTime);
+        if (threadId) {
+          trackChatMessage({ threadId, role: 'user', content: question, app, userId });
+          trackChatMessage({ threadId, role: 'assistant', content: hit.response, app, userId });
+        }
+        return res.json({ success: true, response: hit.response, model: hit.model, backend: 'semantic-cache', cached: 'semantic' });
+      }
+      semantic = { scope, vector, question };
+    }
+
     // Build Lunary metadata for LiteLLM to forward to Lunary callback
     const lunaryMetadata = buildLiteLLMMetadata({ traceId, app, userId, threadId });
 
@@ -2246,6 +2336,9 @@ and encourage effective learning habits. Be concise and supportive.`;
 
     console.log(`[chat] ✓ Response generated via ${result.backend} (${result.response.length} chars)`);
     emitAIEvent('chat', app, result, startTime);
+    if (semantic) {
+      semanticCache.store({ question: semantic.question, vector: semantic.vector, scope: semantic.scope, endpoint: 'chat', app, answer: result });
+    }
 
     // End the parent agent trace with the response
     endTrace({
@@ -2707,6 +2800,26 @@ const QWEN3_RERANK_SUFFIX = '<|im_end|>\n<|im_start|>assistant\n<think>\n\n</thi
 
 function clampText(t) {
   return String(t).slice(0, RERANK_MAX_CHARS);
+}
+
+/** Reranker scores for `documents`, in the order given (used by the semantic cache). */
+async function rerankScores(query, documents, instruction, timeoutMs = 20000) {
+  if (!RERANK_URL) throw new Error('Reranker not configured');
+  const response = await fetch(`${RERANK_URL}/v3/rerank`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: RERANK_MODEL,
+      query: `${QWEN3_RERANK_PREFIX}<Instruct>: ${clampText(instruction)}\n<Query>: ${clampText(query)}\n`,
+      documents: documents.map(d => `<Document>: ${clampText(d ?? '')}${QWEN3_RERANK_SUFFIX}`),
+    }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!response.ok) throw new Error(`Rerank error ${response.status}`);
+  const data = await response.json();
+  const scores = new Array(documents.length).fill(0);
+  for (const r of data.results || []) scores[r.index] = r.relevance_score;
+  return scores;
 }
 
 app.post('/api/ai/rerank', async (req, res) => {
