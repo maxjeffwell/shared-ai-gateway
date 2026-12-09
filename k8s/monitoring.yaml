@@ -1,0 +1,41 @@
+# Prometheus scrape of the gateway (2026-12-09). Until now nothing scraped it, so gateway_requests_total,
+# gateway_cache_total and the semantic-cache metrics never reached Prometheus.
+# Only the in-cluster Service (shared-ai-gateway, :8002): shared-ai-gateway-service fronts the
+# authenticated public listener (:8003) and carries portfolio=true, so it is excluded.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: shared-ai-gateway
+  namespace: default
+  labels:
+    app: shared-ai-gateway
+spec:
+  selector:
+    matchLabels:
+      app: shared-ai-gateway
+    matchExpressions:
+      - {key: portfolio, operator: DoesNotExist}
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+---
+# default has default-deny-all ingress: let Prometheus reach the gateway's in-cluster port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-prometheus-to-ai-gateway
+  namespace: default
+spec:
+  podSelector:
+    matchLabels:
+      app: shared-ai-gateway
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: monitoring}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: prometheus}
+      ports:
+        - {port: 8002, protocol: TCP}
