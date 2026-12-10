@@ -93,6 +93,9 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: litellm
+  annotations:
+    # Stakater Reloader (2026-12-10): roll on Secret changes (External Secrets/Doppler)
+    secret.reloader.stakater.com/auto: "true"
   labels:
     app: litellm
     component: ai-proxy
