@@ -1,0 +1,155 @@
+# 2026-12-15: LiteLLM's own Valkey. LiteLLM trusts what it finds in its Redis (router state, and its
+# CLI/SSO login sessions, which mint admin tokens), so only the LiteLLM pods may reach it and no
+# other app shares it. No persistence on purpose: cache + coordination only (cooldowns, rate-limit
+# counters, login sessions); a restart just resets them.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: litellm-valkey
+  labels:
+    app: litellm-valkey
+spec:
+  refreshInterval: 24h
+  secretStoreRef:
+    name: doppler-secret-store
+    kind: ClusterSecretStore
+  target:
+    name: litellm-valkey
+    creationPolicy: Owner
+  data:
+    - secretKey: password
+      remoteRef: {key: LITELLM_VALKEY_PASSWORD}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: litellm-valkey
+  labels:
+    app: litellm-valkey
+  annotations:
+    secret.reloader.stakater.com/auto: "true"
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: litellm-valkey
+  template:
+    metadata:
+      labels:
+        app: litellm-valkey
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: valkey
+          image: docker.io/valkey/valkey:8.1.13-alpine@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f
+          # The password goes into a config file via the shell builtin printf, never into argv.
+          command:
+            - sh
+            - -c
+            - |
+              umask 077
+              printf 'requirepass %s\n' "$VALKEY_PASSWORD" > /tmp/valkey.conf
+              cat >> /tmp/valkey.conf <<'EOF'
+              port 6379
+              dir /data
+              save ""
+              appendonly no
+              maxmemory 256mb
+              maxmemory-policy allkeys-lru
+              protected-mode yes
+              rename-command CONFIG ""
+              rename-command DEBUG ""
+              rename-command MODULE ""
+              rename-command SLAVEOF ""
+              rename-command REPLICAOF ""
+              rename-command SYNC ""
+              rename-command PSYNC ""
+              EOF
+              exec valkey-server /tmp/valkey.conf
+          env:
+            - name: VALKEY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: litellm-valkey
+                  key: password
+          ports:
+            - name: valkey
+              containerPort: 6379
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli --no-auth-warning ping | grep -q PONG']
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli --no-auth-warning ping | grep -q PONG']
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          emptyDir: {}
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: litellm-valkey
+  labels:
+    app: litellm-valkey
+spec:
+  selector:
+    app: litellm-valkey
+  ports:
+    - name: valkey
+      port: 6379
+      targetPort: 6379
+---
+# Only the LiteLLM serving pods may connect (the litellm-migrate Job does not use Redis).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: litellm-valkey
+  labels:
+    app: litellm-valkey
+spec:
+  podSelector:
+    matchLabels:
+      app: litellm-valkey
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: litellm
+      ports:
+        - port: 6379
+          protocol: TCP
