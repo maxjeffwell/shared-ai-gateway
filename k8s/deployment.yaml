@@ -62,7 +62,7 @@ spec:
               memory: 32Mi
       containers:
         - name: ai-gateway
-          image: maxjeffwell/shared-ai-gateway:fab36f651cee43070700d65b55c8d919e55b8aaf   # pinned: mirror.gcr.io (neon/dm) serves stale :latest
+          image: maxjeffwell/shared-ai-gateway:7aa3e82dea97a5de670dcc15424b3f08ce59d57c   # pinned: mirror.gcr.io (neon/dm) serves stale :latest
           ports:
             - containerPort: 8002
               name: http
@@ -111,7 +111,7 @@ spec:
                   name: redis-secrets
                   key: redis-password
             - name: REDIS_URL
-              value: "redis://:$(REDIS_PASSWORD)@redis:6379"
+              value: "redis://shared-ai-gateway:$(REDIS_PASSWORD)@redis:6379"
             # 2026-10-23: in-cluster (was the public tunnel host) + this gateway's LiteLLM virtual key
             - name: LITELLM_URL
               value: "http://litellm.default.svc.cluster.local:4000"
