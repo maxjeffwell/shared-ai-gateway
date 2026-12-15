@@ -206,19 +206,20 @@ spec:
                   key: LUNARY_PUBLIC_KEY
             - name: LUNARY_API_URL
               value: "http://lunary-backend.lunary.svc.cluster.local:3333"
-            # Redis HA (KubeBlocks redis-ha; Service `redis` follows the Sentinel primary).
-            # DB 1 = LiteLLM's own keyspace (the other apps use DB 0).
+            # 2026-12-15: LiteLLM's own Valkey (k8s/litellm-valkey.yaml), no longer the shared
+            # redis-ha. LiteLLM trusts its Redis (login sessions, router state), so nothing else
+            # may write it, and LiteLLM no longer holds the redis-ha password.
             - name: REDIS_HOST
-              value: "redis.default.svc.cluster.local"
+              value: "litellm-valkey.default.svc.cluster.local"
             - name: REDIS_PORT
               value: "6379"
             - name: REDIS_DB
-              value: "1"
+              value: "0"
             - name: REDIS_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: redis-secrets
-                  key: redis-password
+                  name: litellm-valkey
+                  key: password
             # 2026-12-03: serving replicas never run schema migrations. The database URL points at
             # PgBouncer (192.168.50.60:6432, transaction pooling), and Prisma's migration takes a
             # session-level advisory lock that transaction pooling would leave held. Migrations run
