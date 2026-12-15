@@ -68,6 +68,16 @@ const backendGauge = new promClient.Gauge({
 // REDIS CACHE CONFIGURATION
 // =============================================================================
 const REDIS_URL = process.env.REDIS_URL || 'redis://redis:6379';
+// Never log credentials: REDIS_URL carries the password (2026-12-15: it was printed on
+// every connect and in the startup banner, and pod logs are readable via the POP demo).
+const REDIS_URL_SAFE = (() => {
+  try {
+    const u = new URL(REDIS_URL);
+    return `${u.protocol}//${u.username ? `${u.username}@` : ''}${u.host}${u.pathname || ''}`;
+  } catch {
+    return '<unparseable REDIS_URL>';
+  }
+})();
 const CACHE_ENABLED = process.env.CACHE_ENABLED !== 'false';
 const CACHE_TTL = parseInt(process.env.CACHE_TTL || '3600'); // 1 hour default
 
@@ -80,7 +90,7 @@ if (CACHE_ENABLED) {
       lazyConnect: true
     });
     redis.on('error', (err) => console.warn('[Redis] Connection error:', err.message));
-    redis.on('connect', () => console.log('[Redis] Connected to', REDIS_URL));
+    redis.on('connect', () => console.log('[Redis] Connected to', REDIS_URL_SAFE));
   } catch (err) {
     console.warn('[Redis] Failed to initialize:', err.message);
   }
@@ -3155,7 +3165,7 @@ app.listen(PORT, async () => {
 ║   Port: ${PORT.toString().padEnd(48)}║
 ║   Mode: ${BACKEND_PREFERENCE.padEnd(49)}║
 ║   Cache: ${(CACHE_ENABLED ? `Enabled (TTL: ${CACHE_TTL}s)` : 'Disabled').padEnd(48)}║
-║   Redis: ${REDIS_URL.substring(0, 47).padEnd(47)}║
+║   Redis: ${REDIS_URL_SAFE.substring(0, 47).padEnd(47)}║
 ╠══════════════════════════════════════════════════════════╣
 ║   OBSERVABILITY (Lens Loop)                              ║
 ╠══════════════════════════════════════════════════════════╣
