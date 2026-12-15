@@ -108,8 +108,8 @@ spec:
             - name: REDIS_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: redis-secrets
-                  key: redis-password
+                  name: shared-ai-gateway-redis
+                  key: password
             - name: REDIS_URL
               value: "redis://shared-ai-gateway:$(REDIS_PASSWORD)@redis:6379"
             # 2026-10-23: in-cluster (was the public tunnel host) + this gateway's LiteLLM virtual key
