@@ -94,11 +94,10 @@ spec:
                   key: GROQ_API_KEY
             - name: GROQ_MODEL
               value: "openai/gpt-oss-120b"   # 2026-10-01: Groq retired llama-3.3-70b-versatile
-            - name: ANTHROPIC_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: ai-gateway-credentials
-                  key: ANTHROPIC_API_KEY
+            # 2026-12-18: Anthropic route off (the key is no longer valid). Without ANTHROPIC_API_KEY the
+            # gateway reports Anthropic as not configured and goes straight to the next tier.
+            # To restore: put a working key in Doppler ANTHROPIC_API_KEY and re-add this env from
+            # secret ai-gateway-credentials, key ANTHROPIC_API_KEY.
             - name: ANTHROPIC_MODEL
               value: "claude-sonnet-4-20250514"
             - name: CACHE_ENABLED
