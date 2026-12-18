@@ -47,10 +47,23 @@ test('rejects a non-array messages field', () => {
   assert.equal(applyCaps({ messages: 'hello' }, caps).status, 400);
 });
 
-test('totalChars counts nested strings and survives deep nesting', () => {
+test('totalChars counts nested strings at any depth', () => {
   assert.equal(totalChars({ a: 'ab', b: ['cd', { c: 'e' }], n: 5 }), 5);
-  let deep = 'x'; for (let i = 0; i < 50; i += 1) deep = { d: deep };
-  assert.equal(typeof totalChars(deep), 'number');
+  let deep = 'x'.repeat(40000); for (let i = 0; i < 50; i += 1) deep = { d: [deep] };
+  assert.equal(totalChars(deep), 40000);
+  assert.equal(applyCaps({ payload: deep }, caps).status, 413);
+});
+
+test('middleware matches paths the way Express routes them', () => {
+  const big = { text: 'x'.repeat(40000) };
+  const run = (path) => {
+    let status = null; let nexted = false;
+    const res = { status(c) { status = c; return this; }, json() { return this; } };
+    capAiRequests({ method: 'POST', path, body: big }, res, () => { nexted = true; });
+    return status ?? (nexted ? 'next' : null);
+  };
+  for (const p of ['/API/AI/chat', '/api/ai/chat/', '/Api/Ai/Generate//', '/api//ai/chat']) assert.equal(run(p), 413, p);
+  for (const p of ['/API/AI/EMBED', '/api/ai/rerank/', '/health']) assert.equal(run(p), 'next', p);
 });
 
 test('middleware: skips non-AI paths, embed and rerank; answers 413 otherwise', () => {

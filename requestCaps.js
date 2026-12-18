@@ -19,13 +19,19 @@ export const CAPS = {
 // Embedding and rerank take documents, not chat input, and have their own limits.
 const EXEMPT_PATHS = new Set(['/api/ai/embed', '/api/ai/rerank']);
 
-/** Total length of every string in a JSON value (bounded depth and breadth). */
-export function totalChars(value, depth = 0) {
-  if (typeof value === 'string') return value.length;
-  if (depth > 6 || value === null || typeof value !== 'object') return 0;
+/**
+ * Total length of every string in a JSON value. Iterative, with no depth limit:
+ * nesting must never hide text from the count (the body size limit bounds the work).
+ */
+export function totalChars(value) {
   let sum = 0;
-  const items = Array.isArray(value) ? value : Object.values(value);
-  for (const item of items) sum += totalChars(item, depth + 1);
+  const stack = [value];
+  while (stack.length) {
+    const item = stack.pop();
+    if (typeof item === 'string') sum += item.length;
+    else if (Array.isArray(item)) for (const v of item) stack.push(v);
+    else if (item && typeof item === 'object') for (const v of Object.values(item)) stack.push(v);
+  }
   return sum;
 }
 
@@ -81,9 +87,16 @@ export function applyCaps(body, caps = CAPS) {
   return { ok: true };
 }
 
+export function normalisePath(path) {
+  return String(path || '').toLowerCase().replace(/\/{2,}/g, '/').replace(/\/+$/, '');
+}
+
 /** Express middleware: caps on POST /api/ai/* (except embed and rerank). */
 export function capAiRequests(req, res, next) {
-  if (req.method !== 'POST' || !req.path.startsWith('/api/ai/') || EXEMPT_PATHS.has(req.path)) {
+  // Compare the way Express routes: case-insensitive, trailing slashes ignored.
+  // Otherwise /API/AI/chat would reach the chat route but skip this check.
+  const path = normalisePath(req.path);
+  if (req.method !== 'POST' || !path.startsWith('/api/ai/') || EXEMPT_PATHS.has(path)) {
     return next();
   }
   const verdict = applyCaps(req.body);
