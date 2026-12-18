@@ -797,8 +797,19 @@ async function callAnthropic(messages, options = {}) {
   };
 }
 
+// Groq spend is capped in LiteLLM (router_settings.provider_budget_config in k8s/litellm.yaml).
+// The cap only holds if every Groq call goes through LiteLLM, so the direct Groq path is OFF
+// whenever LiteLLM is configured. Set GROQ_DIRECT_FALLBACK=true to allow it again (uncapped).
+const GROQ_DIRECT_FALLBACK = process.env.GROQ_DIRECT_FALLBACK === 'true';
+
+function isBudgetError(err) {
+  const status = err?.status ?? err?.response?.status;
+  const text = `${err?.message || ''} ${JSON.stringify(err?.error || '')}`;
+  return /budget/i.test(text) && (status === 429 || status === 400 || /crossed budget|exceeded budget/i.test(text));
+}
+
 /**
- * Call Groq API backend (OpenAI-compatible, free tier)
+ * Call Groq API backend (OpenAI-compatible, paid; daily budget enforced by LiteLLM)
  * Used for code-talk, educationelly, educationelly-graphql apps
  * Routes through Lens Loop for observability when configured
  */
@@ -877,11 +888,25 @@ async function callGroq(messages, options = {}) {
         usage
       };
     } catch (litellmError) {
-      console.warn(`[Groq] LiteLLM error: ${litellmError.message}, falling back to direct API`);
+      const budgetHit = isBudgetError(litellmError);
+      if (budgetHit || !GROQ_DIRECT_FALLBACK) {
+        // Never go around LiteLLM here: that is the path the daily budget is enforced on.
+        console.warn(`[Groq] ${budgetHit ? 'daily budget reached' : 'LiteLLM error'}: ${String(litellmError.message).slice(0, 200)} (no direct fallback)`);
+        const err = new Error(budgetHit ? 'Groq daily budget reached' : `Groq unavailable via LiteLLM: ${String(litellmError.message).slice(0, 200)}`);
+        err.code = budgetHit ? 'GROQ_BUDGET_EXCEEDED' : 'GROQ_PROXY_ERROR';
+        err.status = budgetHit ? 429 : 503;
+        throw err;
+      }
+      console.warn(`[Groq] LiteLLM error: ${litellmError.message}, falling back to direct API (GROQ_DIRECT_FALLBACK=true)`);
     }
+  } else if (groqClientWithLensLoop && !GROQ_DIRECT_FALLBACK) {
+    const err = new Error('Groq unavailable via LiteLLM (no direct fallback)');
+    err.code = 'GROQ_PROXY_ERROR';
+    err.status = 503;
+    throw err;
   }
 
-  // Fallback to direct Groq API
+  // Direct Groq API: only when LiteLLM is not configured, or explicitly allowed.
   console.log(`[Groq] Using direct Groq API`);
 
   const response = await groqClient.chat.completions.create({

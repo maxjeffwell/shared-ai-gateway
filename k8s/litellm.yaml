@@ -88,6 +88,13 @@ data:
       routing_strategy: least-busy
       # 2 is LiteLLM's own default, written out so it is not lowered by accident again.
       num_retries: 2
+      # 2026-12-18: daily spending cap on Groq (paid). Spend is tracked in Redis and shared by
+      # both replicas; over the limit LiteLLM answers 429 "crossed budget for provider" until the
+      # window resets. The gateway does not go around this (no direct Groq path, see server.js).
+      provider_budget_config:
+        groq:
+          budget_limit: 0.000001   # TEST VALUE: proves the refusal path, replaced by 3.5 right after
+          time_period: 1d
 ---
 apiVersion: apps/v1
 kind: Deployment
