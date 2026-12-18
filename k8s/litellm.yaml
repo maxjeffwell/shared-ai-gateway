@@ -93,7 +93,7 @@ data:
       # window resets. The gateway does not go around this (no direct Groq path, see server.js).
       provider_budget_config:
         groq:
-          budget_limit: 0.000001   # TEST VALUE: proves the refusal path, replaced by 3.5 right after
+          budget_limit: 3.5   # USD per day
           time_period: 1d
 ---
 apiVersion: apps/v1

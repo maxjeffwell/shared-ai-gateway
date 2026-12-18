@@ -802,6 +802,12 @@ async function callAnthropic(messages, options = {}) {
 // whenever LiteLLM is configured. Set GROQ_DIRECT_FALLBACK=true to allow it again (uncapped).
 const GROQ_DIRECT_FALLBACK = process.env.GROQ_DIRECT_FALLBACK === 'true';
 
+// True when callGroq refused because of the daily budget or because LiteLLM was unreachable.
+// Callers answer from the free tiers (local model first) instead of failing the request.
+function isGroqCapError(err) {
+  return err?.code === 'GROQ_BUDGET_EXCEEDED' || err?.code === 'GROQ_PROXY_ERROR';
+}
+
 function isBudgetError(err) {
   const status = err?.status ?? err?.response?.status;
   const text = `${err?.message || ''} ${JSON.stringify(err?.error || '')}`;
@@ -892,7 +898,7 @@ async function callGroq(messages, options = {}) {
       if (budgetHit || !GROQ_DIRECT_FALLBACK) {
         // Never go around LiteLLM here: that is the path the daily budget is enforced on.
         console.warn(`[Groq] ${budgetHit ? 'daily budget reached' : 'LiteLLM error'}: ${String(litellmError.message).slice(0, 200)} (no direct fallback)`);
-        const err = new Error(budgetHit ? 'Groq daily budget reached' : `Groq unavailable via LiteLLM: ${String(litellmError.message).slice(0, 200)}`);
+        const err = new Error(budgetHit ? 'AI provider daily budget reached' : 'AI provider temporarily unavailable');
         err.code = budgetHit ? 'GROQ_BUDGET_EXCEEDED' : 'GROQ_PROXY_ERROR';
         err.status = budgetHit ? 429 : 503;
         throw err;
@@ -1513,7 +1519,14 @@ app.post('/api/ai/generate', async (req, res) => {
         messages.push({ role: 'system', content: system });
       }
       messages.push({ role: 'user', content: prompt });
-      result = await instrumentedCall('groq', () => callGroq(messages, { maxTokens, temperature }));
+      try {
+        result = await instrumentedCall('groq', () => callGroq(messages, { maxTokens, temperature }));
+      } catch (groqError) {
+        if (!isGroqCapError(groqError)) throw groqError;
+        console.log(`[${app}] Groq not available (${groqError.code}), using the standard inference chain`);
+        fallbackCounter.inc({ from_tier: 'groq', to_tier: 'ovms-llm', reason: groqError.code === 'GROQ_BUDGET_EXCEEDED' ? 'budget' : 'proxy_error' });
+        result = await inference(prompt, { systemPrompt: system, maxTokens, temperature });
+      }
     } else {
       result = await inference(prompt, {
         systemPrompt: system,
@@ -2367,8 +2380,13 @@ and encourage effective learning habits. Be concise and supportive.`;
       try {
         result = await callGroq(fullMessages, { maxTokens, temperature, lunaryMetadata });
       } catch (groqError) {
-        // Fallback to Anthropic if Groq rate limits (429) or fails
-        if (groqError.message.includes('429') || groqError.message.includes('rate limit')) {
+        if (isGroqCapError(groqError)) {
+          // Daily budget reached (or LiteLLM down): answer from the free tiers instead.
+          console.log(`[chat] Groq not available (${groqError.code}), using the standard inference chain`);
+          fallbackCounter.inc({ from_tier: 'groq', to_tier: 'ovms-llm', reason: groqError.code === 'GROQ_BUDGET_EXCEEDED' ? 'budget' : 'proxy_error' });
+          result = await chatInference(fullMessages, { maxTokens, temperature, lunaryMetadata });
+        } else if (groqError.message.includes('429') || groqError.message.includes('rate limit')) {
+          // Fallback to Anthropic if Groq rate limits (429) or fails
           console.log(`[chat] Groq rate limited, falling back to Anthropic`);
           fallbackCounter.inc({ from_tier: 'groq', to_tier: 'anthropic', reason: 'rate_limit' });
           result = await callAnthropic(fullMessages, { maxTokens, temperature, lunaryMetadata });
