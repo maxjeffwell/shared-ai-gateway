@@ -25,6 +25,7 @@ import { createLocalLlm } from './localLlm.js';
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { createSemanticCache, scopeTag, principalFor, RERANK_SAME_QUESTION_INSTRUCTION } from './semanticCache.js';
+import { capAiRequests } from './requestCaps.js';
 
 dotenv.config();
 
@@ -1108,7 +1109,9 @@ async function inference(prompt, options = {}) {
 }
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '200kb' }));
+// Size caps on every AI request (output tokens, message count, input length).
+app.use(capAiRequests);
 
 /**
  * Client authentication for PUBLIC requests.
