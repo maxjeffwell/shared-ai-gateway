@@ -183,7 +183,11 @@ spec:
           # from a newer release (see router_settings). Previous digest, for a rollback:
           # sha256:32c04b00bc1a720e6d5eeb56a7e72f4e1e7d1e538e779c59b990cbddfd5e27da (1.101.0).
           # The database was dumped first: m920s:/var/backups/litellm-pre-1.111.1-20261201T1924Z.dump
-          image: ghcr.io/berriai/litellm:v1.111.1@sha256:83ead050a8e93842f3468a6cad3c43a0abb267915cdc84a0db8354cfd42dfd7c
+          # 2026-12-25: v1.111.1 -> v1.115.1 (release notes 1.112-1.115 read: no action item applies
+          # to this config). Previous digest, for a rollback:
+          # sha256:83ead050a8e93842f3468a6cad3c43a0abb267915cdc84a0db8354cfd42dfd7c (v1.111.1).
+          # Dump taken first: m920s:/var/backups/pg-manual/litellm-pre-1.115.1-20261225.dump
+          image: ghcr.io/berriai/litellm:v1.115.1@sha256:77a5829661ef3bcf03ba661ce9e59668ceaab6e1d1dc6dc52b14811209c43110
           args:
             - "--config"
             - "/app/config.yaml"
@@ -371,7 +375,7 @@ spec:
       restartPolicy: Never
       containers:
         - name: migrate
-          image: ghcr.io/berriai/litellm:v1.111.1@sha256:83ead050a8e93842f3468a6cad3c43a0abb267915cdc84a0db8354cfd42dfd7c
+          image: ghcr.io/berriai/litellm:v1.115.1@sha256:77a5829661ef3bcf03ba661ce9e59668ceaab6e1d1dc6dc52b14811209c43110
           command:
             - sh
             - -c
