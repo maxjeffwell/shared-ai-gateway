@@ -39,6 +39,10 @@ spec:
         portfolio: "true"
         tier: ai
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       # 2026-10-07: soft spread of the 2 replicas across nodes (ScheduleAnyway:
       # prefers different hostnames, never blocks scheduling, pins nothing).
       topologySpreadConstraints:
@@ -62,6 +66,8 @@ spec:
               memory: 32Mi
       containers:
         - name: ai-gateway
+          securityContext:
+            allowPrivilegeEscalation: false
           image: maxjeffwell/shared-ai-gateway:c7c7e0625a7a0babf1790d9c08300108e3136fdb   # pinned: mirror.gcr.io (neon/dm) serves stale :latest
           ports:
             - containerPort: 8002
