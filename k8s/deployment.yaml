@@ -68,6 +68,9 @@ spec:
         - name: ai-gateway
           securityContext:
             allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 1001
+            readOnlyRootFilesystem: true
           image: maxjeffwell/shared-ai-gateway:c7c7e0625a7a0babf1790d9c08300108e3136fdb   # pinned: mirror.gcr.io (neon/dm) serves stale :latest
           ports:
             - containerPort: 8002
@@ -191,6 +194,8 @@ spec:
             - name: PGSSLROOTCERT
               value: /etc/pg-ha/ca.crt
           volumeMounts:
+            - name: scratch-0
+              mountPath: /tmp
             - name: pg-ha-ca
               mountPath: /etc/pg-ha
               readOnly: true
@@ -224,6 +229,9 @@ spec:
             timeoutSeconds: 5
             failureThreshold: 3
       volumes:
+        - name: scratch-0
+          emptyDir:
+            sizeLimit: 64Mi
         - name: pg-ha-ca
           secret:
             secretName: pg-ha-ca
