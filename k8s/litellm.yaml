@@ -1,6 +1,6 @@
 ---
 # LiteLLM Proxy - OpenAI-compatible proxy for multiple LLM providers
-# Enables Lens Loop observability for Claude and Groq
+# Enables Lens Loop observability for Groq and the local model
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -12,15 +12,7 @@ metadata:
 data:
   config.yaml: |
     model_list:
-      # Anthropic Claude models
-      - model_name: claude-sonnet
-        litellm_params:
-          model: anthropic/claude-sonnet-4-20250514
-          api_key: "os.environ/ANTHROPIC_API_KEY"
-      - model_name: claude-sonnet-4-20250514
-        litellm_params:
-          model: anthropic/claude-sonnet-4-20250514
-          api_key: "os.environ/ANTHROPIC_API_KEY"
+      # Anthropic Claude models removed 2026-12-26: there is no Anthropic API key any more.
       # Groq models (for code-talk, educationelly apps)
       - model_name: groq-llama
         litellm_params:
@@ -203,11 +195,6 @@ spec:
           env:
             - name: PYTHONPATH
               value: "/opt/lunary"
-            - name: ANTHROPIC_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: anthropic-credentials
-                  key: api-key
             - name: GROQ_API_KEY
               valueFrom:
                 secretKeyRef:

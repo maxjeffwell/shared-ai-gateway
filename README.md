@@ -21,7 +21,6 @@ Node.js/Express API gateway (v3.5) providing LLM inference and embeddings to all
   Tier 3: HuggingFace Inference API     Tier 2: OVMS (fallback URL)
   Tier 3b: Groq (free tier)
   Tier 4: RunPod GPU Serverless
-  Claude: Premium (complex reasoning)
 ```
 
 ## LLM Fallback Tiers
@@ -32,7 +31,6 @@ Node.js/Express API gateway (v3.5) providing LLM inference and embeddings to all
 | 3 | HuggingFace Inference | Llama-3.1-8B-Instruct | If configured |
 | 3b | Groq | openai/gpt-oss-120b | Free cloud fallback; auto for code-talk, educationelly, bookmarks |
 | 4 | RunPod Serverless | Llama-3.1-8B-Instruct | Paid last resort |
-| — | Anthropic Claude | claude-sonnet-4-20250514 | Explicit request or complex tasks |
 
 In `auto` mode, the gateway health-checks each tier and falls back down the chain. Groq is used automatically for specific apps. Claude can be requested explicitly via `backend: "anthropic"`. The Ollama tiers (local GPU tunnel, VPS CPU llama.cpp) were removed 2026-10-02.
 
@@ -121,7 +119,7 @@ LLM requests are traced through **LiteLLM** → **Langfuse** for full request/re
 ```bash
 # Server
 PORT=8002
-BACKEND_PREFERENCE=auto  # auto | huggingface | runpod | anthropic
+BACKEND_PREFERENCE=auto  # auto | huggingface | runpod
 
 # OVMS LLM (Tier 0)
 OVMS_LLM_URL=http://ovms-llm.ovms:8000/v3
@@ -139,10 +137,6 @@ HF_MODEL=meta-llama/Llama-3.1-8B-Instruct
 RUNPOD_API_KEY=
 RUNPOD_ENDPOINT_ID=
 RUNPOD_MODEL=meta-llama/Llama-3.1-8B-Instruct
-
-# Anthropic
-ANTHROPIC_API_KEY=
-ANTHROPIC_MODEL=claude-sonnet-4-20250514
 
 # Groq
 GROQ_API_KEY=
@@ -175,7 +169,7 @@ npm start      # production
 Deployed to the K3s cluster via ArgoCD with:
 
 - **Gateway:** 1 replica, 100m–500m CPU, 256–512Mi memory
-- **LiteLLM Proxy:** Sidecar deployment on port 4000 (OpenAI-compatible interface for Claude/Groq)
+- **LiteLLM Proxy:** Sidecar deployment on port 4000 (OpenAI-compatible interface for Groq and the local model)
 - **Network Policy:** Only pods with `portfolio: "true"` label can reach the gateway
 - **Health Probes:** Liveness (30s interval) and readiness (10s interval) on `/health`
 

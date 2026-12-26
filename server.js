@@ -8,7 +8,6 @@ import https from 'node:https';
 import { createHash, timingSafeEqual } from 'crypto';
 import Redis from 'ioredis';
 import promClient from 'prom-client';
-import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
 import { initProducer, sendAIEvent, closeKafka, isKafkaConnected } from './kafka/producer.js';
 import { createAIEvent, createAIErrorEvent } from './kafka/AIEvent.js';
@@ -225,17 +224,13 @@ const EMBEDDING_FALLBACK_LABEL = process.env.EMBEDDING_FALLBACK_LABEL
   || (EMBEDDING_API === 'openai' ? 'OVMS embeddings (fallback)' : 'VPS CPU Triton');
 
 // =============================================================================
-// ANTHROPIC (CLAUDE) CONFIGURATION - Premium tier for complex reasoning
+// LITELLM PROXY
 // =============================================================================
-// Use Claude for tasks requiring deep reasoning, K8s analysis, complex debugging
-// When Lens Loop is enabled, routes through LiteLLM proxy for observability
-// =============================================================================
-const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
-const ANTHROPIC_MODEL = process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-20250514';
-
-// LiteLLM proxy URL - provides OpenAI-compatible interface for Claude
-// Used with Lens Loop for observability (Lens Loop → LiteLLM → Anthropic)
-// External URL via Cloudflare tunnel so Lens Loop (external) can reach it
+// The Anthropic (Claude) tier was removed on 2026-12-26: there is no Anthropic API key any more
+// (it had been switched off since 2026-12-18). A request that still names backend "anthropic" or
+// "claude" is answered by Groq, exactly as it has been since then.
+//
+// LiteLLM proxy URL (OpenAI-compatible; Groq and the local model go through it)
 const LITELLM_URL = process.env.LITELLM_URL || 'https://litellm.el-jefe.me';
 // LiteLLM virtual key for this gateway (LiteLLM enforces keys since 2026-10-23; spend is tracked per key)
 const LITELLM_API_KEY = process.env.LITELLM_API_KEY || 'not-needed';
@@ -244,15 +239,6 @@ const LITELLM_API_KEY = process.env.LITELLM_API_KEY || 'not-needed';
 // See localLlm.js for when the litellm route falls back to direct.
 const LOCAL_LLM_ROUTER = (process.env.LOCAL_LLM_ROUTER || 'direct').trim().toLowerCase();
 const LITELLM_LOCAL_MODEL = process.env.LITELLM_LOCAL_MODEL || 'local-llama';
-
-// Initialize Anthropic client (native SDK - fallback when Lens Loop unavailable)
-let anthropicClient = null;
-if (ANTHROPIC_API_KEY) {
-  anthropicClient = new Anthropic({ apiKey: ANTHROPIC_API_KEY });
-}
-
-// OpenAI client for Claude via Lens Loop → LiteLLM (initialized after function defs)
-let openaiClientForClaude = null;
 
 // =============================================================================
 // GROQ CONFIGURATION - Free tier for education/code apps
@@ -346,7 +332,6 @@ const healthCache = {
   ovmsLlm: { status: 'unknown', lastCheck: 0 },
   huggingface: { status: 'unknown', lastCheck: 0 },
   runpod: { status: 'unknown', lastCheck: 0 },
-  anthropic: { status: 'unknown', lastCheck: 0 },
   groq: { status: 'unknown', lastCheck: 0 },
   embeddingPrimary: { status: 'unknown', lastCheck: 0 },
   embeddingFallback: { status: 'unknown', lastCheck: 0 }
@@ -371,38 +356,7 @@ function isLensLoopConfigured() {
   return !!LENS_LOOP_PROXY;
 }
 
-// Initialize OpenAI client for Claude via Lens Loop → LiteLLM
-// This enables observability by routing through Lens Loop proxy
-if (isLensLoopConfigured() && ANTHROPIC_API_KEY) {
-  // Route through Lens Loop proxy to LiteLLM
-  // URL format: {lens-loop}/openai/{protocol}/{litellm-host}/v1
-  const litellmHost = LITELLM_URL.replace(/^https?:\/\//, '');
-  const protocol = LITELLM_URL.startsWith('https') ? 'https' : 'http';
-  const lensLoopBaseUrl = `${LENS_LOOP_PROXY}/openai/${protocol}/${litellmHost}/v1`;
-
-  openaiClientForClaude = new OpenAI({
-    apiKey: LITELLM_API_KEY,
-    baseURL: lensLoopBaseUrl,
-    defaultHeaders: {
-      'X-Loop-Project': LENS_LOOP_PROJECT
-    }
-  });
-  console.log(`[Anthropic] Lens Loop enabled via LiteLLM: ${lensLoopBaseUrl}`);
-}
-
-// Initialize Claude client with direct LiteLLM for Lunary observability
-// Used when Lens Loop is unavailable - routes directly to LiteLLM → Claude
-let claudeClientWithLiteLLM = null;
-if (LITELLM_URL && ANTHROPIC_API_KEY) {
-  claudeClientWithLiteLLM = new OpenAI({
-    apiKey: LITELLM_API_KEY,
-    baseURL: `${LITELLM_URL}/v1`
-  });
-  console.log(`[Anthropic] LiteLLM direct enabled for Lunary: ${LITELLM_URL}/v1`);
-}
-
-// Initialize Groq client with Lens Loop for observability
-// Routes through Lens Loop → LiteLLM → Groq (same pattern as Claude)
+// Routes through Lens Loop → LiteLLM → Groq
 let groqClientWithLensLoop = null;
 if (isLensLoopConfigured() && GROQ_API_KEY) {
   // Route through Lens Loop proxy to LiteLLM (which handles Groq)
@@ -436,13 +390,6 @@ if (LITELLM_URL && GROQ_API_KEY) {
  */
 function isRunPodConfigured() {
   return !!(RUNPOD_API_KEY && RUNPOD_ENDPOINT_ID);
-}
-
-/**
- * Check if Anthropic (Claude) is configured
- */
-function isAnthropicConfigured() {
-  return !!ANTHROPIC_API_KEY && !!anthropicClient;
 }
 
 /**
@@ -487,11 +434,6 @@ async function checkBackendHealth(backend) {
         if (!isRunPodConfigured()) return false;
         url = `${RUNPOD_BASE_URL}/health`;
         break;
-      case 'anthropic':
-        // Anthropic doesn't have a health endpoint, just check if configured
-        if (!isAnthropicConfigured()) return false;
-        healthCache[backend] = { status: 'healthy', lastCheck: now };
-        return true;
       default:
         return false;
     }
@@ -660,140 +602,6 @@ async function callRunPod(messages, options = {}) {
     response: content.trim(),
     model: RUNPOD_MODEL,
     backend: 'runpod',
-    usage
-  };
-}
-
-/**
- * Call Anthropic Claude API
- * Best for complex reasoning, K8s analysis, debugging
- * Uses OpenAI SDK via Lens Loop → LiteLLM when enabled for observability
- * Falls back to native Anthropic SDK when Lens Loop unavailable
- */
-async function callAnthropic(messages, options = {}) {
-  if (!isAnthropicConfigured()) {
-    throw new Error('Anthropic not configured');
-  }
-
-  const startTime = Date.now();
-  const { maxTokens = 1024, temperature = 0.7, lunaryMetadata } = options;
-
-  // Extract system message if present (for native SDK)
-  let systemPrompt = '';
-  const chatMessages = [];
-
-  for (const msg of messages) {
-    if (msg.role === 'system') {
-      systemPrompt = msg.content;
-    } else {
-      chatMessages.push({
-        role: msg.role,
-        content: msg.content
-      });
-    }
-  }
-
-  console.log(`[Anthropic] Calling ${ANTHROPIC_MODEL} with ${chatMessages.length} messages`);
-
-  // Try Lens Loop → LiteLLM for observability if configured
-  if (openaiClientForClaude) {
-    try {
-      console.log(`[Anthropic] Using Lens Loop → LiteLLM for observability`);
-
-      // OpenAI format includes system message in messages array
-      const openaiMessages = systemPrompt
-        ? [{ role: 'system', content: systemPrompt }, ...chatMessages]
-        : chatMessages;
-      const response = await openaiClientForClaude.chat.completions.create({
-        model: 'claude-sonnet', // LiteLLM model alias
-        messages: openaiMessages,
-        max_tokens: maxTokens,
-        temperature,
-        // Lunary metadata goes in the params: SDK v6 RequestOptions.body REPLACES the whole body (dropped messages -> LiteLLM 400)
-        ...(lunaryMetadata && { metadata: lunaryMetadata })
-      });
-
-      const content = response.choices[0]?.message?.content || '';
-      const usage = {
-        prompt_tokens: response.usage?.prompt_tokens,
-        completion_tokens: response.usage?.completion_tokens
-      };
-
-      const durationMs = Date.now() - startTime;
-      console.log(`[Anthropic] ✓ Response via Lens Loop (${content.length} chars) in ${durationMs}ms - traced in project: ${LENS_LOOP_PROJECT}`);
-
-      return {
-        response: content.trim(),
-        model: ANTHROPIC_MODEL,
-        backend: 'anthropic (traced)',
-        usage
-      };
-    } catch (lensLoopError) {
-      console.warn(`[Anthropic] Lens Loop error: ${lensLoopError.message}, trying LiteLLM direct...`);
-    }
-  }
-
-  // Try direct LiteLLM for Lunary observability (when Lens Loop unavailable)
-  if (claudeClientWithLiteLLM) {
-    try {
-      console.log(`[Anthropic] Using LiteLLM direct for Lunary observability`);
-
-      const openaiMessages = systemPrompt
-        ? [{ role: 'system', content: systemPrompt }, ...chatMessages]
-        : chatMessages;
-      const response = await claudeClientWithLiteLLM.chat.completions.create({
-        model: 'claude-sonnet', // LiteLLM model alias
-        messages: openaiMessages,
-        max_tokens: maxTokens,
-        temperature,
-        // Lunary metadata goes in the params: SDK v6 RequestOptions.body REPLACES the whole body (dropped messages -> LiteLLM 400)
-        ...(lunaryMetadata && { metadata: lunaryMetadata })
-      });
-
-      const content = response.choices[0]?.message?.content || '';
-      const usage = {
-        prompt_tokens: response.usage?.prompt_tokens,
-        completion_tokens: response.usage?.completion_tokens
-      };
-
-      const durationMs = Date.now() - startTime;
-      console.log(`[Anthropic] ✓ Response via LiteLLM/Lunary (${content.length} chars) in ${durationMs}ms`);
-
-      return {
-        response: content.trim(),
-        model: ANTHROPIC_MODEL,
-        backend: 'anthropic (lunary)',
-        usage
-      };
-    } catch (litellmError) {
-      console.warn(`[Anthropic] LiteLLM error: ${litellmError.message}, falling back to native SDK`);
-    }
-  }
-
-  // Fallback to native Anthropic SDK (no tracing)
-  console.log(`[Anthropic] Using native Anthropic SDK (no tracing)`);
-
-  const response = await anthropicClient.messages.create({
-    model: ANTHROPIC_MODEL,
-    max_tokens: maxTokens,
-    ...(systemPrompt && { system: systemPrompt }),
-    messages: chatMessages
-  });
-
-  const content = response.content[0]?.text || '';
-  const usage = {
-    prompt_tokens: response.usage?.input_tokens,
-    completion_tokens: response.usage?.output_tokens
-  };
-
-  const durationMs = Date.now() - startTime;
-
-  console.log(`[Anthropic] ✓ Response received (${content.length} chars) in ${durationMs}ms`);
-
-  return {
-    response: content.trim(),
-    model: ANTHROPIC_MODEL,
-    backend: 'anthropic',
     usage
   };
 }
@@ -1002,25 +810,12 @@ async function inference(prompt, options = {}) {
   }
 
   if (backend === 'anthropic' || backend === 'claude') {
-    if (!isAnthropicConfigured()) {
-      // Anthropic not configured, try Groq as fallback
-      if (isGroqConfigured()) {
-        console.log('[inference] Anthropic not configured, using Groq fallback');
-        return instrumentedCall('groq', () => callGroq(messages, { maxTokens, temperature }));
-      }
-      throw new Error('Anthropic requested but not configured (Groq fallback also unavailable)');
+    // The Claude tier is gone (2026-12-26); callers that still ask for it get Groq.
+    if (isGroqConfigured()) {
+      console.log('[inference] backend "%s" was removed, using Groq', backend);
+      return instrumentedCall('groq', () => callGroq(messages, { maxTokens, temperature }));
     }
-    // Try Anthropic, fallback to Groq on failure
-    try {
-      return await instrumentedCall('anthropic', () => callAnthropic(messages, { maxTokens, temperature }));
-    } catch (anthropicError) {
-      if (isGroqConfigured()) {
-        console.warn(`[inference] Anthropic failed: ${anthropicError.message}, falling back to Groq`);
-        fallbackCounter.inc({ from_tier: 'anthropic', to_tier: 'groq', reason: 'error' });
-        return await instrumentedCall('groq', () => callGroq(messages, { maxTokens, temperature }));
-      }
-      throw anthropicError;
-    }
+    throw new Error('The Anthropic backend was removed and Groq is not configured');
   }
 
   // Auto mode: smart tiered fallback with health checks
@@ -1433,13 +1228,8 @@ app.get('/health', async (req, res) => {
     health.activeEmbeddingDescription = 'No embedding backends available!';
   }
 
-  // Add Anthropic (Claude) status to health check
-  health.anthropic = {
-    configured: isAnthropicConfigured(),
-    model: isAnthropicConfigured() ? ANTHROPIC_MODEL : null,
-    status: isAnthropicConfigured() ? 'ready' : 'not_configured',
-    description: 'Claude API for complex reasoning (K8s analysis, debugging)'
-  };
+  // The Claude tier was removed 2026-12-26; the key stays so readers of this JSON keep working.
+  health.anthropic = { configured: false, model: null, status: 'not_configured', description: 'Removed 2026-12-26 (no Anthropic API key); such requests go to Groq' };
 
   // Determine active backend - same order as auto routing in generate/chat:
   // OVMS LLM (0) → HuggingFace (3) → Groq (3b) → RunPod (4)
@@ -2158,25 +1948,12 @@ async function chatInference(messages, options = {}) {
   }
 
   if (backend === 'anthropic' || backend === 'claude') {
-    if (!isAnthropicConfigured()) {
-      // Anthropic not configured, try Groq as fallback
-      if (isGroqConfigured()) {
-        console.log('[chat] Anthropic not configured, using Groq fallback');
-        return instrumentedCall('groq', () => callGroq(messages, { maxTokens, temperature, lunaryMetadata }), 'chat');
-      }
-      throw new Error('Anthropic requested but not configured (Groq fallback also unavailable)');
+    // The Claude tier is gone (2026-12-26); callers that still ask for it get Groq.
+    if (isGroqConfigured()) {
+      console.log('[chat] backend "%s" was removed, using Groq', backend);
+      return instrumentedCall('groq', () => callGroq(messages, { maxTokens, temperature, lunaryMetadata }), 'chat');
     }
-    // Try Anthropic, fallback to Groq on failure
-    try {
-      return await instrumentedCall('anthropic', () => callAnthropic(messages, { maxTokens, temperature, lunaryMetadata }), 'chat');
-    } catch (anthropicError) {
-      if (isGroqConfigured()) {
-        console.warn(`[chat] Anthropic failed: ${anthropicError.message}, falling back to Groq`);
-        fallbackCounter.inc({ from_tier: 'anthropic', to_tier: 'groq', reason: 'error' });
-        return await instrumentedCall('groq', () => callGroq(messages, { maxTokens, temperature, lunaryMetadata }), 'chat');
-      }
-      throw anthropicError;
-    }
+    throw new Error('The Anthropic backend was removed and Groq is not configured');
   }
 
   // Auto mode: tiered fallback with health checks
@@ -2377,7 +2154,7 @@ and encourage effective learning habits. Be concise and supportive.`;
 
     let result;
 
-    // Route to Groq for specific apps (free tier alternative to Claude)
+    // Route to Groq for specific apps (free tier)
     if (shouldUseGroq(app)) {
       console.log(`[chat] Routing ${app} to Groq backend`);
       try {
@@ -2389,10 +2166,10 @@ and encourage effective learning habits. Be concise and supportive.`;
           fallbackCounter.inc({ from_tier: 'groq', to_tier: 'ovms-llm', reason: groqError.code === 'GROQ_BUDGET_EXCEEDED' ? 'budget' : 'proxy_error' });
           result = await chatInference(fullMessages, { maxTokens, temperature, lunaryMetadata });
         } else if (groqError.message.includes('429') || groqError.message.includes('rate limit')) {
-          // Fallback to Anthropic if Groq rate limits (429) or fails
-          console.log(`[chat] Groq rate limited, falling back to Anthropic`);
-          fallbackCounter.inc({ from_tier: 'groq', to_tier: 'anthropic', reason: 'rate_limit' });
-          result = await callAnthropic(fullMessages, { maxTokens, temperature, lunaryMetadata });
+          // Groq rate limit (429): answer from the standard inference chain (local model first)
+          console.log(`[chat] Groq rate limited, using the standard inference chain`);
+          fallbackCounter.inc({ from_tier: 'groq', to_tier: 'ovms-llm', reason: 'rate_limit' });
+          result = await chatInference(fullMessages, { maxTokens, temperature, lunaryMetadata });
         } else {
           throw groqError;
         }
@@ -2974,9 +2751,9 @@ app.get('/', (req, res) => {
         description: 'RTX 4090 via RunPod Serverless (paid cloud fallback)'
       },
       'anthropic': {
-        configured: isAnthropicConfigured(),
-        model: isAnthropicConfigured() ? ANTHROPIC_MODEL : null,
-        description: 'Claude API for complex reasoning (request with backend: "anthropic")'
+        configured: false,
+        model: null,
+        description: 'Removed 2026-12-26 (no Anthropic API key); backend "anthropic"/"claude" is answered by Groq'
       }
     },
     preference: BACKEND_PREFERENCE,
@@ -3007,9 +2784,8 @@ app.get('/', (req, res) => {
       'GET /metrics': 'Prometheus metrics endpoint'
     },
     usage: {
-      backend_param: 'Add "backend": "huggingface|runpod|anthropic|auto" to force a specific backend',
-      auto_mode: 'Default "auto" tries backends in order: OVMS LLM → huggingface → groq → runpod',
-      anthropic_mode: 'Use "backend": "anthropic" or "claude" for complex reasoning tasks (K8s analysis, debugging)'
+      backend_param: 'Add "backend": "huggingface|runpod|auto" to force a specific backend',
+      auto_mode: 'Default "auto" tries backends in order: OVMS LLM → huggingface → groq → runpod'
     }
   });
 });
@@ -3228,10 +3004,6 @@ ${isHuggingFaceConfigured() ? `║     Model: ${HUGGINGFACE_MODEL.substring(0, 4
 ║   Tier 4: RunPod GPU (RTX 4090 Serverless)               ║
 ║     Configured: ${(isRunPodConfigured() ? 'Yes' : 'No').padEnd(40)}║
 ${isRunPodConfigured() ? `║     Model: ${RUNPOD_MODEL.substring(0, 45).padEnd(45)}║\n` : ''}╠══════════════════════════════════════════════════════════╣
-║   ANTHROPIC (Claude - Premium Reasoning)                 ║
-╠══════════════════════════════════════════════════════════╣
-║   Configured: ${(isAnthropicConfigured() ? 'Yes ✓' : 'No').padEnd(42)}║
-${isAnthropicConfigured() ? `║   Model: ${ANTHROPIC_MODEL.padEnd(47)}║\n` : ''}╠══════════════════════════════════════════════════════════╣
 ║   EMBEDDING BACKENDS (2-Tier Fallback)                   ║
 ╠══════════════════════════════════════════════════════════╣
 ║   Tier 1: ${(EMBEDDING_PRIMARY_LABEL + ' (Primary)').padEnd(47)}║

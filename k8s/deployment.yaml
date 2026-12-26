@@ -1,11 +1,10 @@
 ---
 # Shared AI Gateway - Node.js Express server that routes AI requests
-# Provides fallback chain: Groq -> Local GPU -> Anthropic
+# Provides the fallback chain: local model -> HuggingFace -> Groq -> RunPod
 #
 # SECRET SETUP (run before applying this file):
 # kubectl create secret generic ai-gateway-credentials \
-#   --from-literal=GROQ_API_KEY=<your-groq-key> \
-#   --from-literal=ANTHROPIC_API_KEY=<your-anthropic-key>
+#   --from-literal=GROQ_API_KEY=<your-groq-key>
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -103,12 +102,6 @@ spec:
                   key: GROQ_API_KEY
             - name: GROQ_MODEL
               value: "openai/gpt-oss-120b"   # 2026-10-01: Groq retired llama-3.3-70b-versatile
-            # 2026-12-18: Anthropic route off (the key is no longer valid). Without ANTHROPIC_API_KEY the
-            # gateway reports Anthropic as not configured and goes straight to the next tier.
-            # To restore: put a working key in Doppler ANTHROPIC_API_KEY and re-add this env from
-            # secret ai-gateway-credentials, key ANTHROPIC_API_KEY.
-            - name: ANTHROPIC_MODEL
-              value: "claude-sonnet-4-20250514"
             - name: CACHE_ENABLED
               value: "true"
             # Redis password comes from Doppler via ESO (default/redis-secrets,
