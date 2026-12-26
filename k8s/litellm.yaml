@@ -61,8 +61,11 @@ data:
     litellm_settings:
       drop_params: true
       set_verbose: false
-      success_callback: ["lunary"]
-      failure_callback: ["lunary"]
+      # 2026-12-26: Phoenix runs beside Lunary as a trial (devops-portfolio-manager k8s/phoenix).
+      # Every request goes to both. To end the trial, remove "arize_phoenix" from both lists and
+      # the two PHOENIX_* variables below; Lunary is unaffected either way.
+      success_callback: ["lunary", "arize_phoenix"]
+      failure_callback: ["lunary", "arize_phoenix"]
 
     # 2026-10-23: database on the native Patroni cluster (spend logs, virtual keys) and a master
     # key, so every request now needs a key (shared-ai-gateway has its own virtual key).
@@ -217,6 +220,12 @@ spec:
                   key: LUNARY_PUBLIC_KEY
             - name: LUNARY_API_URL
               value: "http://lunary-backend.lunary.svc.cluster.local:3333"
+            # Phoenix trial: OTLP over HTTP to the in-cluster Service. The key the callback sends
+            # (PHOENIX_API_KEY) arrives through litellm-secrets (envFrom below).
+            - name: PHOENIX_COLLECTOR_HTTP_ENDPOINT
+              value: "http://phoenix.phoenix.svc.cluster.local:6006/v1/traces"
+            - name: PHOENIX_PROJECT_NAME
+              value: "litellm"
             # 2026-12-15: LiteLLM's own Valkey (k8s/litellm-valkey.yaml), no longer the shared
             # redis-ha. LiteLLM trusts its Redis (login sessions, router state), so nothing else
             # may write it, and LiteLLM no longer holds the redis-ha password.
