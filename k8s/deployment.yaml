@@ -70,7 +70,7 @@ spec:
             runAsNonRoot: true
             runAsUser: 1001
             readOnlyRootFilesystem: true
-          image: maxjeffwell/shared-ai-gateway:c7c7e0625a7a0babf1790d9c08300108e3136fdb   # pinned: mirror.gcr.io (neon/dm) serves stale :latest
+          image: maxjeffwell/shared-ai-gateway:176fb2fb10ce209898fe26ce2405d04b26480189   # pinned: mirror.gcr.io (neon/dm) serves stale :latest
           ports:
             - containerPort: 8002
               name: http
