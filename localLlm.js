@@ -83,17 +83,18 @@ export function createLocalLlm({
   const viaDirect = (request, limitMs) =>
     post('direct', `${ovmsUrl}/chat/completions`, {}, { model: ovmsModel, ...request }, limitMs);
 
-  const viaLitellm = (request, metadata, limitMs) =>
+  // traceparent: W3C trace context, so LiteLLM's spans in Phoenix nest under the gateway's span
+  const viaLitellm = (request, metadata, limitMs, traceparent) =>
     post(
       'litellm',
       `${litellmUrl}/v1/chat/completions`,
-      { Authorization: `Bearer ${litellmApiKey}` },
+      { Authorization: `Bearer ${litellmApiKey}`, ...(traceparent ? { traceparent } : {}) },
       { model: litellmModel, ...request, ...(metadata ? { metadata } : {}) },
       limitMs,
     );
 
   return async function callLocalLlm(messages, options = {}) {
-    const { maxTokens = 512, temperature = 0.7, metadata } = options;
+    const { maxTokens = 512, temperature = 0.7, metadata, traceparent } = options;
     const request = { messages, max_tokens: maxTokens, temperature };
 
     if (router !== 'litellm') {
@@ -104,7 +105,7 @@ export function createLocalLlm({
     log(`[OVMS] Calling ${ovmsModel} via litellm (${litellmModel})`);
     const startedAt = now();
     try {
-      return await viaLitellm(request, metadata, BUDGET_MS);
+      return await viaLitellm(request, metadata, BUDGET_MS, traceparent);
     } catch (litellmError) {
       const remaining = BUDGET_MS - (now() - startedAt);
       if (!litellmError.fallback || remaining < MIN_FALLBACK_MS) throw litellmError;

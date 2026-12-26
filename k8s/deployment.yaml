@@ -165,6 +165,17 @@ spec:
                 secretKeyRef:
                   name: ai-gateway-credentials
                   key: LUNARY_PUBLIC_KEY
+            # 2026-12-26: the gateway's own traces to Phoenix (tracing.js), beside Lunary until
+            # Lunary is removed. Same project as LiteLLM's spans: they share a trace.
+            - name: PHOENIX_COLLECTOR_HTTP_ENDPOINT
+              value: "http://phoenix.phoenix.svc.cluster.local:6006/v1/traces"
+            - name: PHOENIX_PROJECT_NAME
+              value: "litellm"
+            - name: PHOENIX_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: ai-gateway-credentials
+                  key: PHOENIX_API_KEY
             # 2026-12-09: semantic answer cache (semanticCache.js) on pg-ha db/role semantic_cache,
             # reached by NAME so node-postgres can check the certificate.
             - name: SEMANTIC_CACHE_ENABLED

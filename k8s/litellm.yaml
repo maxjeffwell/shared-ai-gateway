@@ -53,9 +53,8 @@ data:
     litellm_settings:
       drop_params: true
       set_verbose: false
-      # 2026-12-26: Phoenix runs beside Lunary as a trial (devops-portfolio-manager k8s/phoenix).
-      # Every request goes to both. To end the trial, remove "arize_phoenix" from both lists and
-      # the two PHOENIX_* variables below; Lunary is unaffected either way.
+      # 2026-12-26: Phoenix is replacing Lunary (devops-portfolio-manager k8s/phoenix). Every
+      # request goes to both until parity is confirmed; then "lunary" is removed from both lists.
       success_callback: ["lunary", "arize_phoenix"]
       failure_callback: ["lunary", "arize_phoenix"]
 
@@ -207,7 +206,7 @@ spec:
                   key: LUNARY_PUBLIC_KEY
             - name: LUNARY_API_URL
               value: "http://lunary-backend.lunary.svc.cluster.local:3333"
-            # Phoenix trial: OTLP over HTTP to the in-cluster Service. The key the callback sends
+            # Phoenix: OTLP over HTTP to the in-cluster Service. The key the callback sends
             # (PHOENIX_API_KEY) arrives through litellm-secrets (envFrom below).
             - name: PHOENIX_COLLECTOR_HTTP_ENDPOINT
               value: "http://phoenix.phoenix.svc.cluster.local:6006/v1/traces"

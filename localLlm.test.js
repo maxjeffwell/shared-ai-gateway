@@ -187,3 +187,18 @@ test('each fallback is reported with its reason', async () => {
   await setup([ok()], { onFallback: (r) => quiet.push(r) }).callLocalLlm(MESSAGES);
   assert.deepEqual(quiet, []);
 });
+
+test('traceparent goes to litellm only', async () => {
+  const traceparent = '00-3f2b8c1e9a4d4e6f8b7a1c2d3e4f5a6b-00f067aa0ba902b7-01';
+  const viaLitellm = setup([ok()]);
+  await viaLitellm.callLocalLlm(MESSAGES, { traceparent });
+  assert.equal(viaLitellm.calls[0].headers.traceparent, traceparent);
+
+  const fellBack = setup([httpError(503), ok()]);
+  await fellBack.callLocalLlm(MESSAGES, { traceparent });
+  assert.equal('traceparent' in fellBack.calls[1].headers, false);
+
+  const none = setup([ok()]);
+  await none.callLocalLlm(MESSAGES);
+  assert.equal('traceparent' in none.calls[0].headers, false);
+});

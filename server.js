@@ -20,6 +20,7 @@ import {
   buildLiteLLMMetadata,
   isLunaryConfigured
 } from './lunary.js';
+import { initTracing, startChatSpan, shutdownTracing } from './tracing.js';
 import { createLocalLlm } from './localLlm.js';
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
@@ -374,6 +375,15 @@ if (isLensLoopConfigured() && GROQ_API_KEY) {
   console.log(`[Groq] Lens Loop enabled via LiteLLM: ${lensLoopGroqUrl}`);
 }
 
+// Phoenix tracing of the gateway's own view of a chat request (tracing.js). Runs beside the
+// Lunary calls until Lunary is removed. Off unless both variables are set.
+const tracingOn = initTracing({
+  endpoint: process.env.PHOENIX_COLLECTOR_HTTP_ENDPOINT,
+  apiKey: process.env.PHOENIX_API_KEY,
+  project: process.env.PHOENIX_PROJECT_NAME || 'litellm',
+});
+console.log(`[Phoenix] gateway tracing ${tracingOn ? `on -> ${process.env.PHOENIX_COLLECTOR_HTTP_ENDPOINT}` : 'off (not configured)'}`);
+
 // Initialize Groq client with direct LiteLLM for Lunary observability
 // Used when Lens Loop is unavailable - routes directly to LiteLLM → Groq
 let groqClientWithLiteLLM = null;
@@ -481,8 +491,8 @@ async function callOvmsLlm(messages, options = {}) {
   if (!isOvmsLlmConfigured()) {
     throw new Error('OVMS LLM not configured');
   }
-  const { maxTokens = 512, temperature = 0.7, lunaryMetadata } = options;
-  return callLocalLlm(messages, { maxTokens, temperature, metadata: lunaryMetadata });
+  const { maxTokens = 512, temperature = 0.7, lunaryMetadata, traceparent } = options;
+  return callLocalLlm(messages, { maxTokens, temperature, metadata: lunaryMetadata, traceparent });
 }
 
 /**
@@ -629,7 +639,7 @@ function isBudgetError(err) {
  * Routes through Lens Loop for observability when configured
  */
 async function callGroq(messages, options = {}) {
-  const { maxTokens: requestedMaxTokens = 2048, temperature = 0.7, lunaryMetadata } = options;
+  const { maxTokens: requestedMaxTokens = 2048, temperature = 0.7, lunaryMetadata, traceparent } = options;
   // gpt-oss models spend completion tokens on reasoning first: with the small
   // budgets used for tags (50) they return an EMPTY answer (finish=length).
   // Keep reasoning short and give them a floor of 512 tokens.
@@ -688,7 +698,7 @@ async function callGroq(messages, options = {}) {
         ...reasoningParams,
         // Lunary metadata goes in the params: SDK v6 RequestOptions.body REPLACES the whole body (dropped messages -> LiteLLM 400)
         ...(lunaryMetadata && { metadata: lunaryMetadata })
-      });
+      }, traceparent ? { headers: { traceparent } } : undefined); // trace context: LiteLLM's Phoenix spans nest under the gateway's
 
       const content = response.choices?.[0]?.message?.content || '';
       const usage = response.usage || {};
@@ -1928,7 +1938,7 @@ app.post('/api/ai/quiz', async (req, res) => {
  * Used for conversational endpoints where history matters
  */
 async function chatInference(messages, options = {}) {
-  const { maxTokens = 512, temperature = 0.7, forceBackend, skipCache = true, lunaryMetadata } = options;
+  const { maxTokens = 512, temperature = 0.7, forceBackend, skipCache = true, lunaryMetadata, traceparent } = options;
 
   const backend = forceBackend || BACKEND_PREFERENCE;
 
@@ -1951,7 +1961,7 @@ async function chatInference(messages, options = {}) {
     // The Claude tier is gone (2026-12-26); callers that still ask for it get Groq.
     if (isGroqConfigured()) {
       console.log('[chat] backend "%s" was removed, using Groq', backend);
-      return instrumentedCall('groq', () => callGroq(messages, { maxTokens, temperature, lunaryMetadata }), 'chat');
+      return instrumentedCall('groq', () => callGroq(messages, { maxTokens, temperature, lunaryMetadata, traceparent }), 'chat');
     }
     throw new Error('The Anthropic backend was removed and Groq is not configured');
   }
@@ -1964,7 +1974,7 @@ async function chatInference(messages, options = {}) {
     if (ovmsHealthy) {
       try {
         console.log('[chat-auto] Trying OVMS LLM (Tier 0)...');
-        return await instrumentedCall('ovms-llm', () => callOvmsLlm(messages, { maxTokens, temperature, lunaryMetadata }), 'chat');
+        return await instrumentedCall('ovms-llm', () => callOvmsLlm(messages, { maxTokens, temperature, lunaryMetadata, traceparent }), 'chat');
       } catch (error) {
         console.warn(`[chat-auto] OVMS LLM failed: ${error.message}`);
         fallbackCounter.inc({ from_tier: 'ovms-llm', to_tier: 'huggingface', reason: 'error' });
@@ -1997,7 +2007,7 @@ async function chatInference(messages, options = {}) {
   if (isGroqConfigured()) {
     try {
       console.log('[chat-auto] Trying Groq (Tier 3b)...');
-      return await instrumentedCall('groq', () => callGroq(messages, { maxTokens, temperature, lunaryMetadata }), 'chat');
+      return await instrumentedCall('groq', () => callGroq(messages, { maxTokens, temperature, lunaryMetadata, traceparent }), 'chat');
     } catch (error) {
       console.warn(`[chat-auto] Groq failed: ${error.message}`);
       fallbackCounter.inc({ from_tier: 'groq', to_tier: 'runpod', reason: 'error' });
@@ -2052,6 +2062,7 @@ async function chatInference(messages, options = {}) {
 app.post('/api/ai/chat', async (req, res) => {
   const startTime = Date.now();
   const traceId = generateRunId();
+  let chatSpan = null; // Phoenix span for this request (null when tracing is off)
   try {
     const {
       messages = [],
@@ -2130,6 +2141,9 @@ and encourage effective learning habits. Be concise and supportive.`;
           trackChatMessage({ threadId, role: 'user', content: question, app, userId });
           trackChatMessage({ threadId, role: 'assistant', content: hit.response, app, userId });
         }
+        // Phoenix builds a conversation from spans, so a cache hit needs one too.
+        startChatSpan({ traceId, app, userId, threadId, input: question, cached: 'semantic' })
+          ?.end({ output: hit.response, model: hit.model, backend: 'semantic-cache' });
         return res.json({ success: true, response: hit.response, model: hit.model, backend: 'semantic-cache', cached: 'semantic' });
       }
       semantic = { scope, vector, question };
@@ -2146,6 +2160,14 @@ and encourage effective learning habits. Be concise and supportive.`;
       userId,
       input: lastUserMessage?.content || messages[messages.length - 1]?.content,
     });
+    chatSpan = startChatSpan({
+      traceId,
+      app,
+      userId,
+      threadId,
+      input: lastUserMessage?.content || messages[messages.length - 1]?.content,
+    });
+    const traceparent = chatSpan?.traceparent();
 
     // Track the user's message in the thread (if threadId provided)
     if (threadId && lastUserMessage) {
@@ -2158,18 +2180,18 @@ and encourage effective learning habits. Be concise and supportive.`;
     if (shouldUseGroq(app)) {
       console.log(`[chat] Routing ${app} to Groq backend`);
       try {
-        result = await callGroq(fullMessages, { maxTokens, temperature, lunaryMetadata });
+        result = await callGroq(fullMessages, { maxTokens, temperature, lunaryMetadata, traceparent });
       } catch (groqError) {
         if (isGroqCapError(groqError)) {
           // Daily budget reached (or LiteLLM down): answer from the free tiers instead.
           console.log(`[chat] Groq not available (${groqError.code}), using the standard inference chain`);
           fallbackCounter.inc({ from_tier: 'groq', to_tier: 'ovms-llm', reason: groqError.code === 'GROQ_BUDGET_EXCEEDED' ? 'budget' : 'proxy_error' });
-          result = await chatInference(fullMessages, { maxTokens, temperature, lunaryMetadata });
+          result = await chatInference(fullMessages, { maxTokens, temperature, lunaryMetadata, traceparent });
         } else if (groqError.message.includes('429') || groqError.message.includes('rate limit')) {
           // Groq rate limit (429): answer from the standard inference chain (local model first)
           console.log(`[chat] Groq rate limited, using the standard inference chain`);
           fallbackCounter.inc({ from_tier: 'groq', to_tier: 'ovms-llm', reason: 'rate_limit' });
-          result = await chatInference(fullMessages, { maxTokens, temperature, lunaryMetadata });
+          result = await chatInference(fullMessages, { maxTokens, temperature, lunaryMetadata, traceparent });
         } else {
           throw groqError;
         }
@@ -2180,7 +2202,8 @@ and encourage effective learning habits. Be concise and supportive.`;
         maxTokens,
         temperature,
         forceBackend: backend,
-        lunaryMetadata
+        lunaryMetadata,
+        traceparent
       });
     }
 
@@ -2200,6 +2223,8 @@ and encourage effective learning habits. Be concise and supportive.`;
       } : undefined,
     });
 
+    chatSpan?.end({ output: result.response, usage: result.usage, backend: result.backend, model: result.model });
+
     // Track the assistant's response in the thread
     if (threadId) {
       trackChatMessage({ threadId, role: 'assistant', content: result.response, app, userId });
@@ -2217,6 +2242,7 @@ and encourage effective learning habits. Be concise and supportive.`;
     console.error('Chat error:', error.message);
     emitAIError('chat', req.body?.context?.app, error, startTime);
     errorTrace({ traceId, error });
+    chatSpan?.fail(error);
     res.status(500).json({
       error: 'Chat failed',
       message: error.message
@@ -3019,5 +3045,6 @@ ${isEmbeddingPrimaryConfigured() ? `║     URL: ${EMBEDDING_PRIMARY_URL.substri
 process.on('SIGTERM', async () => {
   console.log('SIGTERM received, shutting down...');
   await closeKafka();
+  await shutdownTracing();
   process.exit(0);
 });
