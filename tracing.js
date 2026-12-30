@@ -30,7 +30,7 @@ let provider = null;
 let tracer = null;
 let pendingTraceId = null;
 
-// The gateway already generates a UUID per request and uses it as the Lunary run id.
+// The gateway already generates a UUID per request (generateRunId) and uses it as the run id.
 // Using the same value as the trace id makes the two systems joinable.
 const random = new RandomIdGenerator();
 const idGenerator = {
