@@ -70,7 +70,7 @@ spec:
             runAsNonRoot: true
             runAsUser: 1001
             readOnlyRootFilesystem: true
-          image: maxjeffwell/shared-ai-gateway:e265e3e18ff0986cdda0e67b70e95043b4ee1e64   # pinned: mirror.gcr.io (neon/dm) serves stale :latest
+          image: maxjeffwell/shared-ai-gateway:0c91ebc271851a3143e07241318c4a0e5cf497e6   # pinned: mirror.gcr.io (neon/dm) serves stale :latest
           ports:
             - containerPort: 8002
               name: http
@@ -158,15 +158,8 @@ spec:
               value: "vertex-kafka-kafka-bootstrap.microservices.svc:9092"
             - name: KAFKA_AI_EVENTS_TOPIC
               value: "ai.gateway.events"
-            - name: LUNARY_API_URL
-              value: "http://lunary-backend.lunary.svc.cluster.local:3333"
-            - name: LUNARY_PUBLIC_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: ai-gateway-credentials
-                  key: LUNARY_PUBLIC_KEY
-            # 2026-12-26: the gateway's own traces to Phoenix (tracing.js), beside Lunary until
-            # Lunary is removed. Same project as LiteLLM's spans: they share a trace.
+            # The gateway's own traces to Phoenix (tracing.js). Same project as LiteLLM's spans:
+            # they share a trace.
             - name: PHOENIX_COLLECTOR_HTTP_ENDPOINT
               value: "http://phoenix.phoenix.svc.cluster.local:6006/v1/traces"
             - name: PHOENIX_PROJECT_NAME
@@ -286,8 +279,7 @@ spec:
         - protocol: TCP
           port: 8002
 ---
-# 2026-12-30: the gateway's DNS egress. This rule used to live in allow-gateway-to-lunary,
-# which was the only policy that gave the gateway name resolution.
+# The gateway's DNS egress (name resolution). 2026-12-30.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -303,39 +295,6 @@ spec:
   policyTypes:
     - Egress
   egress:
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: kube-system
-      ports:
-        - protocol: UDP
-          port: 53
-        - protocol: TCP
-          port: 53
----
-# Allow gateway to send trace/thread events to Lunary backend
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: allow-gateway-to-lunary
-  labels:
-    app: shared-ai-gateway
-    component: ai-gateway
-    tier: ai
-spec:
-  podSelector:
-    matchLabels:
-      app: shared-ai-gateway
-  policyTypes:
-    - Egress
-  egress:
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: lunary
-      ports:
-        - protocol: TCP
-          port: 3333
     - to:
         - namespaceSelector:
             matchLabels:
