@@ -286,6 +286,33 @@ spec:
         - protocol: TCP
           port: 8002
 ---
+# 2026-12-30: the gateway's DNS egress. This rule used to live in allow-gateway-to-lunary,
+# which was the only policy that gave the gateway name resolution.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-gateway-dns
+  labels:
+    app: shared-ai-gateway
+    component: ai-gateway
+    tier: ai
+spec:
+  podSelector:
+    matchLabels:
+      app: shared-ai-gateway
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
 # Allow gateway to send trace/thread events to Lunary backend
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
