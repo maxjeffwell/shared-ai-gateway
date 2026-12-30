@@ -53,10 +53,10 @@ data:
     litellm_settings:
       drop_params: true
       set_verbose: false
-      # 2026-12-26: Phoenix is replacing Lunary (devops-portfolio-manager k8s/phoenix). Every
-      # request goes to both until parity is confirmed; then "lunary" is removed from both lists.
-      success_callback: ["lunary", "arize_phoenix"]
-      failure_callback: ["lunary", "arize_phoenix"]
+      # Phoenix (devops-portfolio-manager k8s/phoenix) is the only observability callback
+      # since 2026-12-30.
+      success_callback: ["arize_phoenix"]
+      failure_callback: ["arize_phoenix"]
 
     # 2026-10-23: database on the native Patroni cluster (spend logs, virtual keys) and a master
     # key, so every request now needs a key (shared-ai-gateway has its own virtual key).
@@ -128,7 +128,7 @@ spec:
       # Not pinned to the edge any more (2026-10-07). It was put on role=edge
       # on 9/25 because its upstreams were Anthropic/Groq over the internet,
       # but it now also routes to OVMS (ovms-llm, home) and logs every call to
-      # lunary-backend (home): per-request home traffic, which the edge rule
+      # Phoenix (home): per-request home traffic, which the edge rule
       # excludes (edge = only things that serve files). The scheduler places
       # it; the VPS role=edge PreferNoSchedule taint keeps it at home.
       # 2026-10-09: CPU-heavy (7d p95 183m) -> PREFER the CPU node m920s
@@ -158,19 +158,6 @@ spec:
                 labelSelector:
                   matchLabels:
                     app: litellm
-      initContainers:
-        - name: install-lunary
-          image: python:3.13-slim
-          command: ["pip", "install", "--target=/opt/lunary", "lunary"]
-          volumeMounts:
-            - name: lunary-pkg
-              mountPath: /opt/lunary
-          resources:
-            requests:
-              cpu: 50m
-              memory: 256Mi
-            limits:
-              memory: 512Mi
       containers:
         - name: litellm
           # Pinned by digest. 2026-12-01: 1.101.0 -> v1.111.1, because least-busy routing only works
@@ -192,20 +179,11 @@ spec:
               name: http
               protocol: TCP
           env:
-            - name: PYTHONPATH
-              value: "/opt/lunary"
             - name: GROQ_API_KEY
               valueFrom:
                 secretKeyRef:
                   name: groq-credentials
                   key: api-key
-            - name: LUNARY_PUBLIC_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: ai-gateway-credentials
-                  key: LUNARY_PUBLIC_KEY
-            - name: LUNARY_API_URL
-              value: "http://lunary-backend.lunary.svc.cluster.local:3333"
             # Phoenix: OTLP over HTTP to the in-cluster Service. The key the callback sends
             # (PHOENIX_API_KEY) arrives through litellm-secrets (envFrom below).
             - name: PHOENIX_COLLECTOR_HTTP_ENDPOINT
@@ -246,8 +224,6 @@ spec:
             - name: config
               mountPath: /app/config.yaml
               subPath: config.yaml
-            - name: lunary-pkg
-              mountPath: /opt/lunary
             # Patroni CA; DATABASE_URL uses Prisma's sslcert=/etc/pg-ha/ca.crt&sslaccept=strict
             - name: pg-ha-ca
               mountPath: /etc/pg-ha
@@ -270,8 +246,6 @@ spec:
         - name: config
           configMap:
             name: litellm-config
-        - name: lunary-pkg
-          emptyDir: {}
         - name: pg-ha-ca
           secret:
             secretName: pg-ha-ca
