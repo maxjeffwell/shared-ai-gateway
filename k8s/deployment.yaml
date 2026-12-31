@@ -279,7 +279,9 @@ spec:
         - protocol: TCP
           port: 8002
 ---
-# The gateway's DNS egress (name resolution). 2026-12-30.
+# DNS egress for the gateway. 2026-12-30. Redundant with the namespace-wide policy allow-dns
+# (podSelector {}), which already gives every pod in default name resolution; kept as an
+# explicit statement, safe to delete.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
